@@ -196,7 +196,7 @@ export default function BatchesRecallsPage() {
             <p className="mb-2 mt-7 px-3 text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Decisions</p>
             <nav aria-label="Decisions navigation" className="space-y-1">
               <Link className={navLink} onClick={() => setMenuOpen(false)} to="/dashboard#approvals">Approvals</Link>
-              <Link className={navLink} onClick={() => setMenuOpen(false)} to="/dashboard#recent-decisions">Decision history</Link>
+              <Link className={navLink} onClick={() => setMenuOpen(false)} to="/decision-history">Decision history</Link>
             </nav>
           </>
         )}

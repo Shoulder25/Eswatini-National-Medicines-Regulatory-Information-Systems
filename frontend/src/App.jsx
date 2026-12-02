@@ -6,6 +6,7 @@ import AdminBootstrapPage from './pages/AdminBootstrapPage.jsx';
 import StaffAccountsPage from './pages/StaffAccountsPage.jsx';
 import StaffSetupPage from './pages/StaffSetupPage.jsx';
 import MfaEnrollmentPage from './pages/MfaEnrollmentPage.jsx';
+import DecisionHistoryPage from './pages/DecisionHistoryPage.jsx';
 import MedicineRegistrationsPage from './pages/MedicineRegistrationsPage.jsx';
 import EstablishmentLicensingPage from './pages/EstablishmentLicensingPage.jsx';
 import ImportExportControlledPage from './pages/ImportExportControlledPage.jsx';
@@ -83,6 +84,14 @@ export default function App() {
         element={(
           <ProtectedDashboard>
             <StaffAccountsPage />
+          </ProtectedDashboard>
+        )}
+      />
+      <Route
+        path="/decision-history"
+        element={(
+          <ProtectedDashboard>
+            <DecisionHistoryPage />
           </ProtectedDashboard>
         )}
       />

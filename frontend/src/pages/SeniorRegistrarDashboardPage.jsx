@@ -10,6 +10,7 @@ import {
   getMedicineRegistrations,
   getRegistrationStatusRequests,
 } from '../services/medicineRegistrations.js';
+import { statusRequestLabel } from '../utils/regulatoryDecisions.js';
 
 const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
@@ -38,14 +39,6 @@ function formatWaiting(value) {
 function waitingDays(value) {
   const parsed = timestamp(value);
   return parsed ? Math.floor(Math.max(0, Date.now() - parsed) / 86_400_000) : null;
-}
-
-function statusRequestLabel(status) {
-  return {
-    REGISTERED: 'Register medicine',
-    SUSPENDED: 'Suspend registration',
-    REVOKED: 'Revoke registration',
-  }[status] || `Change to ${String(status || '').toLowerCase()}`;
 }
 
 function buildApprovalQueue(applications, statusRequests, userId) {
@@ -87,37 +80,6 @@ function buildApprovalQueue(applications, statusRequests, userId) {
 
   return [...applicationItems, ...statusItems]
     .sort((left, right) => timestamp(left.date) - timestamp(right.date));
-}
-
-function buildRecentDecisions(applications, statusRequests) {
-  const applicationDecisions = applications
-    .filter((application) => ['APPROVED', 'REJECTED'].includes(application.status))
-    .map((application) => ({
-      id: `application-${application.id}`,
-      date: application.decided_at,
-      result: application.status === 'APPROVED' ? 'Approved registration' : 'Rejected registration',
-      item: application.product_name,
-      reference: application.application_number,
-      requestedBy: application.submitted_by_name,
-      decidedBy: application.decided_by_name,
-    }));
-  const statusDecisions = statusRequests
-    .filter((request) => ['APPROVED', 'REJECTED'].includes(request.decision))
-    .map((request) => ({
-      id: `status-${request.id}`,
-      date: request.decided_at,
-      result: request.decision === 'APPROVED'
-        ? `Approved: ${statusRequestLabel(request.requested_status).toLowerCase()}`
-        : `Declined: ${statusRequestLabel(request.requested_status).toLowerCase()}`,
-      item: request.product_name,
-      reference: request.registration_number,
-      requestedBy: request.requested_by_name,
-      decidedBy: request.decided_by_name,
-    }));
-
-  return [...applicationDecisions, ...statusDecisions]
-    .sort((left, right) => timestamp(right.date) - timestamp(left.date))
-    .slice(0, 5);
 }
 
 function ApprovalReviewDialog({ approval, busy, error, onClose, onSubmit }) {
@@ -299,10 +261,6 @@ export default function SeniorRegistrarDashboardPage() {
     () => buildApprovalQueue(applications, statusRequests, user.id),
     [applications, statusRequests, user.id],
   );
-  const recentDecisions = useMemo(
-    () => buildRecentDecisions(applications, statusRequests),
-    [applications, statusRequests],
-  );
   const activeRecallRecords = recalls
     .filter((recall) => recall.status === 'ACTIVE')
     .sort((left, right) => timestamp(right.issued_at) - timestamp(left.issued_at));
@@ -368,6 +326,38 @@ export default function SeniorRegistrarDashboardPage() {
   const displayRole = user.roleLabel || user.roleCode || user.role;
   const mayManageRegistration = permissions.includes(PERMISSION_CODES.MANAGE_REGISTRATION);
   const mayManageRecalls = permissions.includes(PERMISSION_CODES.MANAGE_RECALLS);
+  const workspaceOptions = [
+    {
+      title: 'Approvals',
+      description: 'Review evaluated applications and pending changes.',
+      to: '#approvals',
+      visible: permissions.includes(PERMISSION_CODES.APPROVE_REGULATORY_DECISIONS),
+    },
+    {
+      title: 'Decision history',
+      description: 'Find completed regulatory decisions.',
+      to: '/decision-history',
+      visible: permissions.includes(PERMISSION_CODES.APPROVE_REGULATORY_DECISIONS),
+    },
+    {
+      title: 'Medicines register',
+      description: 'Search medicines and registration records.',
+      to: '/registry-search',
+      visible: mayManageRegistration,
+    },
+    {
+      title: 'Batches and recalls',
+      description: 'Review affected batches and recall status.',
+      to: '/batches-recalls',
+      visible: mayManageRegistration || mayManageRecalls,
+    },
+    {
+      title: 'My account',
+      description: 'Manage your profile and account security.',
+      to: '/my-account',
+      visible: true,
+    },
+  ].filter((option) => option.visible);
 
   return (
     <div className="min-h-screen bg-mist text-ink">
@@ -397,7 +387,7 @@ export default function SeniorRegistrarDashboardPage() {
               {loading ? '…' : approvalQueue.length}
             </span>
           </a>
-          <a className="side-nav-link" href="#recent-decisions" onClick={() => setMenuOpen(false)}>Decision history</a>
+          <Link className="side-nav-link" onClick={() => setMenuOpen(false)} to="/decision-history">Decision history</Link>
         </nav>
         {(mayManageRegistration || mayManageRecalls) && (
           <>
@@ -500,6 +490,22 @@ export default function SeniorRegistrarDashboardPage() {
                 <p className="mt-3 text-3xl font-semibold tracking-tight text-ink">{stat.value}</p>
                 <p className="mt-1 text-sm text-slate-600">{stat.detail}</p>
               </article>
+            ))}
+          </section>
+
+          <section aria-label="Workspace options" className="mt-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {workspaceOptions.map((option) => (
+              <Link
+                className="group rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-teal/40 hover:shadow-md"
+                key={option.title}
+                to={option.to}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="font-semibold text-ink">{option.title}</h2>
+                  <span aria-hidden="true" className="text-xl text-teal transition-transform group-hover:translate-x-1">→</span>
+                </div>
+                <p className="mt-2 text-sm leading-5 text-slate-600">{option.description}</p>
+              </Link>
             ))}
           </section>
 
@@ -634,46 +640,6 @@ export default function SeniorRegistrarDashboardPage() {
                 </>
               )}
             </article>
-          </section>
-
-          <section aria-labelledby="recent-decisions-title" className="mt-7 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" id="recent-decisions">
-            <div className="px-5 py-5 sm:px-6">
-              <h2 className="text-lg font-semibold text-ink" id="recent-decisions-title">Recent decisions</h2>
-              <p className="mt-1 text-sm text-slate-500">Recorded regulatory decisions with their requesters and decision-makers.</p>
-            </div>
-            {loading ? (
-              <p className="border-t border-slate-100 px-5 py-8 text-sm text-slate-500 sm:px-6" role="status">Loading decision history...</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[680px] text-left text-sm">
-                  <thead className="border-y border-slate-100 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                    <tr>
-                      <th className="px-5 py-3 font-semibold">When</th>
-                      <th className="px-5 py-3 font-semibold">Decision</th>
-                      <th className="px-5 py-3 font-semibold">Medicine</th>
-                      <th className="px-5 py-3 font-semibold">Requested by</th>
-                      <th className="px-5 py-3 font-semibold">Decided by</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {recentDecisions.map((item) => (
-                      <tr key={item.id}>
-                        <td className="whitespace-nowrap px-5 py-4 text-slate-500">{formatDate(item.date)}</td>
-                        <td className="px-5 py-4 font-semibold text-ink">{item.result}</td>
-                        <td className="px-5 py-4">{item.item}<span className="block text-xs text-slate-500">{item.reference}</span></td>
-                        <td className="px-5 py-4 text-slate-600">{item.requestedBy || 'Staff account'}</td>
-                        <td className="px-5 py-4 text-slate-600">{item.decidedBy || 'Staff account'}</td>
-                      </tr>
-                    ))}
-                    {!recentDecisions.length && (
-                      <tr>
-                        <td className="px-5 py-8 text-center text-slate-500" colSpan="5">No decisions have been recorded yet.</td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </section>
 
           <footer className="mt-8 flex flex-wrap justify-between gap-3 text-xs text-slate-500">

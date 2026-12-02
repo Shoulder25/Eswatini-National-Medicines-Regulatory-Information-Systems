@@ -35,12 +35,18 @@ function createBatchesRecallsRouter({ database, authenticate }) {
       const [recalls] = await connection.execute(
         `SELECT r.id, r.recall_class, r.reason, r.status, r.issued_at,
                 r.closed_at, issuer.name AS issued_by_name, closer.name AS closed_by_name,
-                GROUP_CONCAT(b.batch_code ORDER BY b.batch_code SEPARATOR ', ') AS batch_codes
+                GROUP_CONCAT(b.batch_code ORDER BY b.batch_code SEPARATOR ', ') AS batch_codes,
+                GROUP_CONCAT(b.id ORDER BY b.batch_code SEPARATOR ',') AS batch_ids,
+                GROUP_CONCAT(
+                  CONCAT(p.name, ' · Batch ', b.batch_code)
+                  ORDER BY p.name, b.batch_code SEPARATOR ' | '
+                ) AS batch_details
          FROM recalls r
          JOIN app_users issuer ON issuer.id = r.issued_by
          LEFT JOIN app_users closer ON closer.id = r.closed_by
          LEFT JOIN recall_batches rb ON rb.recall_id = r.id
          LEFT JOIN batches b ON b.id = rb.batch_id
+         LEFT JOIN products p ON p.id = b.product_id
          GROUP BY r.id
          ORDER BY r.issued_at DESC LIMIT 500`,
       );

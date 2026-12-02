@@ -189,19 +189,19 @@ function createStaffAccountsRouter({ database, authenticate }) {
         await connection.rollback();
         return respondError(res, req, 400, 'INVALID_ROLE', 'The selected staff role is unavailable');
       }
-      if (roleCode === ROLE_CODES.SENIOR_REGISTRAR) {
-        const [registrars] = await connection.execute(
+      if (roleCode !== ROLE_CODES.IT_ADMINISTRATOR) {
+        const [assignedRoles] = await connection.execute(
           'SELECT id FROM app_users WHERE role_code = ? LIMIT 1 FOR UPDATE',
-          [ROLE_CODES.SENIOR_REGISTRAR],
+          [roleCode],
         );
-        if (registrars.length > 0) {
+        if (assignedRoles.length > 0) {
           await connection.rollback();
           return respondError(
             res,
             req,
             409,
-            'SENIOR_REGISTRAR_ALREADY_ASSIGNED',
-            "A Senior Registrar account already exists. Change that account's role before assigning this role to someone else",
+            'STAFF_ROLE_ALREADY_ASSIGNED',
+            "An account already uses this staff role. Change that account's role before assigning it to someone else",
           );
         }
       }
@@ -294,10 +294,10 @@ function createStaffAccountsRouter({ database, authenticate }) {
     try {
       connection = await getUtcConnection(database);
       await connection.beginTransaction();
-      if (roleCode === ROLE_CODES.SENIOR_REGISTRAR) {
+      if (roleCode && roleCode !== ROLE_CODES.IT_ADMINISTRATOR) {
         await connection.execute(
           'SELECT role_code FROM roles WHERE role_code = ? FOR UPDATE',
-          [ROLE_CODES.SENIOR_REGISTRAR],
+          [roleCode],
         );
       }
       const [users] = await connection.execute(
@@ -312,19 +312,19 @@ function createStaffAccountsRouter({ database, authenticate }) {
       const nextRole = roleCode || user.role_code;
       const nextActive = typeof active === 'boolean' ? active : Boolean(user.active);
       const nextEmail = emailResult?.email || user.email;
-      if (nextRole === ROLE_CODES.SENIOR_REGISTRAR && user.role_code !== ROLE_CODES.SENIOR_REGISTRAR) {
-        const [registrars] = await connection.execute(
+      if (nextRole !== ROLE_CODES.IT_ADMINISTRATOR && user.role_code !== nextRole) {
+        const [assignedRoles] = await connection.execute(
           'SELECT id FROM app_users WHERE role_code = ? AND id <> ? LIMIT 1 FOR UPDATE',
-          [ROLE_CODES.SENIOR_REGISTRAR, user.id],
+          [nextRole, user.id],
         );
-        if (registrars.length > 0) {
+        if (assignedRoles.length > 0) {
           await connection.rollback();
           return respondError(
             res,
             req,
             409,
-            'SENIOR_REGISTRAR_ALREADY_ASSIGNED',
-            "A Senior Registrar account already exists. Change that account's role before assigning this role to someone else",
+            'STAFF_ROLE_ALREADY_ASSIGNED',
+            "An account already uses this staff role. Change that account's role before assigning it to someone else",
           );
         }
       }
@@ -556,6 +556,21 @@ function createStaffAccountsRouter({ database, authenticate }) {
       return res.status(200).json({ data: { id: target.id, deleted: true } });
     } catch (error) {
       if (connection) await connection.rollback().catch(() => {});
+      if ([
+        'ER_COLUMNACCESS_DENIED_ERROR',
+        'ER_PROCACCESS_DENIED_ERROR',
+        'ER_SPECIFIC_ACCESS_DENIED_ERROR',
+        'ER_TABLEACCESS_DENIED_ERROR',
+      ].includes(error.code)) {
+        console.error(`Staff-account deletion database permission error (${req.requestId}, ${error.code}).`);
+        return respondError(
+          res,
+          req,
+          503,
+          'STAFF_DELETION_DATABASE_GRANTS_REQUIRED',
+          'The application database account lacks the permissions required for staff deletion. Apply the migration 21 grants documented in the README, then retry.',
+        );
+      }
       return next(error);
     } finally {
       if (connection) connection.release();

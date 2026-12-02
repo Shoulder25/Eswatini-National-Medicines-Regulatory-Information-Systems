@@ -158,7 +158,7 @@ test('IT Administrator can create a direct-role staff account and email a one-ti
   }
 });
 
-test('IT Administrator cannot create a second Senior Registrar account', async () => {
+test('IT Administrator cannot create an account with an occupied staff role', async () => {
   const statements = [];
   const previousAllowedDomains = process.env.ALLOWED_EMAIL_DOMAINS;
   process.env.ALLOWED_EMAIL_DOMAINS = 'example.test';
@@ -173,10 +173,10 @@ test('IT Administrator cannot create a second Senior Registrar account', async (
         async execute(sql, values = []) {
           statements.push({ sql, values });
           if (sql.includes('SELECT role_code FROM roles')) {
-            return [[{ role_code: 'SENIOR_REGISTRAR' }], []];
+            return [[{ role_code: values[0] }], []];
           }
           if (sql.includes('SELECT id FROM app_users WHERE role_code = ?')) {
-            return [[{ id: 'existing-registrar' }], []];
+            return [[{ id: 'existing-staff' }], []];
           }
           return [{ affectedRows: 1 }, []];
         },
@@ -186,7 +186,7 @@ test('IT Administrator cannot create a second Senior Registrar account', async (
   const app = express();
   app.use(express.json());
   app.use((req, res, next) => {
-    req.requestId = 'duplicate-registrar-create-test';
+    req.requestId = 'duplicate-staff-role-create-test';
     next();
   });
   const authenticate = (req, res, next) => {
@@ -203,15 +203,15 @@ test('IT Administrator cannot create a second Senior Registrar account', async (
       method: 'POST',
       headers: { origin, 'content-type': 'application/json' },
       body: JSON.stringify({
-        name: 'Another Registrar',
-        email: 'another-registrar@example.test',
-        roleCode: 'SENIOR_REGISTRAR',
+        name: 'Another Registration Officer',
+        email: 'another-officer@example.test',
+        roleCode: 'PRODUCT_REGISTRATION',
       }),
     });
     const body = await response.json();
 
     assert.equal(response.status, 409);
-    assert.equal(body.error.code, 'SENIOR_REGISTRAR_ALREADY_ASSIGNED');
+    assert.equal(body.error.code, 'STAFF_ROLE_ALREADY_ASSIGNED');
     assert.equal(statements.some(({ sql }) => sql.includes('INSERT INTO app_users')), false);
   } finally {
     await new Promise((resolve, reject) => {
@@ -222,7 +222,7 @@ test('IT Administrator cannot create a second Senior Registrar account', async (
   }
 });
 
-test('IT Administrator cannot assign the Senior Registrar role to another staff account', async () => {
+test('IT Administrator cannot assign an occupied role to another staff account', async () => {
   const statements = [];
   const database = {
     async getConnection() {
@@ -277,7 +277,7 @@ test('IT Administrator cannot assign the Senior Registrar role to another staff 
     const body = await response.json();
 
     assert.equal(response.status, 409);
-    assert.equal(body.error.code, 'SENIOR_REGISTRAR_ALREADY_ASSIGNED');
+    assert.equal(body.error.code, 'STAFF_ROLE_ALREADY_ASSIGNED');
     assert.equal(statements.some(({ sql }) => sql.includes('UPDATE app_users SET email =')), false);
   } finally {
     await new Promise((resolve, reject) => {
@@ -298,10 +298,10 @@ test('IT Administrator can create a staff account with a one-time temporary pass
     async execute(sql, values = []) {
       statements.push({ sql, values });
       if (sql.includes('SELECT role_code FROM roles')) {
-        return [[{ role_code: 'SENIOR_REGISTRAR' }], []];
+        return [[{ role_code: values[0] }], []];
       }
       if (sql.includes('SELECT id FROM app_users WHERE role_code = ?')) {
-        return [[], []];
+        return [[{ id: 'existing-admin' }], []];
       }
       if (sql.includes('INSERT INTO app_users')) {
         insertedPasswordHash = values[3];
@@ -347,9 +347,9 @@ test('IT Administrator can create a staff account with a one-time temporary pass
       method: 'POST',
       headers: { origin, 'content-type': 'application/json' },
       body: JSON.stringify({
-        name: 'New Registrar',
+        name: 'New Administrator',
         email: 'registrar@example.test',
-        roleCode: 'SENIOR_REGISTRAR',
+        roleCode: 'IT_ADMINISTRATOR',
         onboardingMethod: 'TEMPORARY_PASSWORD',
       }),
     });
@@ -360,9 +360,9 @@ test('IT Administrator can create a staff account with a one-time temporary pass
       method: 'POST',
       headers: { origin, 'content-type': 'application/json' },
       body: JSON.stringify({
-        name: 'New Registrar',
+        name: 'New Administrator',
         email: 'registrar@example.test',
-        roleCode: 'SENIOR_REGISTRAR',
+        roleCode: 'IT_ADMINISTRATOR',
         onboardingMethod: 'TEMPORARY_PASSWORD',
         temporaryPassword: suppliedPassword,
       }),
@@ -736,6 +736,64 @@ test('staff account deletion verifies both administrator factors and removes acc
       values[2] === 'SYSTEM'));
     assert.equal(statements.some(({ sql }) => sql.includes('DELETE FROM audit_log')), false);
     assert.equal(JSON.stringify(statements).includes(adminPassword), false);
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+    Object.entries(env).forEach(([name, value]) => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    });
+  }
+});
+
+test('staff account deletion explains missing application database grants', async () => {
+  const env = {
+    AUTH_ENCRYPTION_KEY: process.env.AUTH_ENCRYPTION_KEY,
+    AUTH_RATE_LIMIT_KEY: process.env.AUTH_RATE_LIMIT_KEY,
+  };
+  process.env.AUTH_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64');
+  process.env.AUTH_RATE_LIMIT_KEY = crypto.randomBytes(32).toString('base64');
+  const database = {
+    async getConnection() {
+      return {
+        async query() {},
+        async beginTransaction() {},
+        async commit() {},
+        async rollback() {},
+        release() {},
+        async execute() {
+          throw Object.assign(new Error('access denied'), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
+        },
+      };
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  const authenticate = (req, res, next) => {
+    req.user = {
+      id: 'admin-user',
+      email: 'admin@example.test',
+      permissions: ['manage_system'],
+    };
+    next();
+  };
+  app.use('/api/v1/staff-accounts', createStaffAccountsRouter({ database, authenticate }));
+  const server = app.listen(0, '127.0.0.1');
+
+  try {
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const response = await fetch(`${origin}/api/v1/staff-accounts/target-user`, {
+      method: 'DELETE',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ currentPassword: 'test-password', totpCode: '123456' }),
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 503);
+    assert.equal(body.error.code, 'STAFF_DELETION_DATABASE_GRANTS_REQUIRED');
+    assert.match(body.error.message, /migration 21 grants/);
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));

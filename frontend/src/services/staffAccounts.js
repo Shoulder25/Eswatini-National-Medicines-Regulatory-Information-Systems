@@ -13,6 +13,7 @@ async function request(path, { method = 'GET', body } = {}) {
     response = await fetch(`/api/v1/staff-accounts${path}`, {
       method,
       credentials: 'include',
+      cache: 'no-store',
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
     });

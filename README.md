@@ -165,7 +165,7 @@ The interface supports staff sign-in, authenticator enrollment, session restorat
 
 ## IT Administrator-managed staff accounts
 
-The first account created through `/bootstrap-admin` receives the `IT_ADMINISTRATOR` role. IT Administrators manage all later staff accounts from **Staff accounts** in the dashboard and assign one of the seven functional roles.
+The first account created through `/bootstrap-admin` receives the `IT_ADMINISTRATOR` role. IT Administrators manage all later staff accounts from **Staff accounts** in the dashboard and assign one of the seven functional roles. Each non-IT staff role can be assigned to only one account at a time; setup-pending accounts reserve their role. Multiple IT Administrator accounts are allowed.
 
 Creating an account emails the staff member a single-use setup link that expires after 24 hours. The staff member sets their own password and enrolls an authenticator. IT Administrators can deactivate accounts or reset credentials; a reset revokes active sessions and emails a new setup link.
 
@@ -190,7 +190,7 @@ CREATE USER 'eNMRIS'@'127.0.0.1'
 GRANT SELECT, INSERT ON enmris.app_users
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT UPDATE (
-  email, password_hash, password_change_required, role_code, totp_secret_encrypted, totp_last_used_step,
+  name, email, password_hash, password_change_required, role_code, totp_secret_encrypted, totp_last_used_step,
   mfa_enrollment_token_hash, mfa_enrollment_expires_at,
   mfa_enrollment_secret_encrypted, mfa_enabled, active
 ) ON enmris.app_users
@@ -225,6 +225,7 @@ Then:
 1. Run the whole script with the execute-script (lightning-bolt) button and confirm each statement succeeds in the Output panel.
 2. Rerun the `SELECT`; it should return two rows, one per host.
 3. Restart the backend with `npm start`.
+4. Verify with `Invoke-RestMethod http://localhost:3000/health`. The database check should pass.
 
 For an existing application database account, apply the following additional grants after migration 21 has created the audit-purge procedure:
 
@@ -242,6 +243,19 @@ GRANT EXECUTE ON PROCEDURE enmris.purge_staff_account_audit_history
 ```
 
 The staff-account deletion action requires the acting administrator's current password and authenticator code. It removes login and account audit history, keeps linked regulatory records with the actor shown as `Deleted staff account`, and prevents self-deletion or deletion of the last active IT Administrator.
-4. Verify with `Invoke-RestMethod http://localhost:3000/health`. The database check should pass.
+
+### Staff deletion returns `ER_PROCACCESS_DENIED_ERROR`
+
+After applying migration 21, the backend's MySQL account needs `EXECUTE` permission on the narrowly scoped audit-purge procedure. As a MySQL administrator, grant it to the account used by the backend:
+
+```sql
+GRANT EXECUTE ON PROCEDURE enmris.purge_staff_account_audit_history
+  TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
+
+SHOW GRANTS FOR 'eNMRIS'@'localhost';
+SHOW GRANTS FOR 'eNMRIS'@'127.0.0.1';
+```
+
+Confirm the output includes `EXECUTE ON PROCEDURE enmris.purge_staff_account_audit_history`. If `DB_USER` or `DB_HOST` in `backend/.env` uses a different MySQL account or host, grant `EXECUTE` to that exact account. Do not grant direct `DELETE` permission on `audit_log`.
 
 Before production, rotate any temporary or shared database password and update both the MySQL accounts and `backend/.env`.

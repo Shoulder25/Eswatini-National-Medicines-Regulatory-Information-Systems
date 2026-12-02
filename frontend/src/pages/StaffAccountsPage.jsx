@@ -20,6 +20,12 @@ const STAFF_ROLES = [
   ['IT_ADMINISTRATOR', 'IT Administrator'],
 ];
 
+function firstAvailableStaffRole(accounts) {
+  return STAFF_ROLES.find(([code]) => (
+    code === 'IT_ADMINISTRATOR' || !accounts.some((account) => account.roleCode === code)
+  ))?.[0] || 'IT_ADMINISTRATOR';
+}
+
 export default function StaffAccountsPage() {
   const { user } = useAuth();
   const [accounts, setAccounts] = useState([]);
@@ -46,16 +52,32 @@ export default function StaffAccountsPage() {
   const [rowAction, setRowAction] = useState(null);
   const [deleteChallenge, setDeleteChallenge] = useState(null);
   const [deletingAccountId, setDeletingAccountId] = useState(null);
-  const existingSeniorRegistrar = accounts.find((account) => account.roleCode === 'SENIOR_REGISTRAR');
+  const assignedRoleCodes = new Set(accounts.map((account) => account.roleCode));
+  const assignedRoleOwners = Object.fromEntries(
+    STAFF_ROLES
+      .filter(([code]) => code !== 'IT_ADMINISTRATOR' && assignedRoleCodes.has(code))
+      .map(([code, label]) => [
+        code,
+        {
+          label,
+          names: accounts.filter((account) => account.roleCode === code).map((account) => account.name),
+        },
+      ]),
+  );
+  const assignedRoleLabels = Object.values(assignedRoleOwners)
+    .map(({ label, names }) => `${label}: ${names.join(', ')}`);
 
   const loadAccounts = useCallback(async () => {
     setError('');
     try {
       const nextAccounts = await getStaffAccounts();
       setAccounts(nextAccounts);
-      if (nextAccounts.some((account) => account.roleCode === 'SENIOR_REGISTRAR')) {
-        setRoleCode((current) => current === 'SENIOR_REGISTRAR' ? 'PRODUCT_REGISTRATION' : current);
-      }
+      const nextAvailableRole = firstAvailableStaffRole(nextAccounts);
+      setRoleCode((current) => (
+        current !== 'IT_ADMINISTRATOR' && nextAccounts.some((account) => account.roleCode === current)
+          ? nextAvailableRole
+          : current
+      ));
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -161,15 +183,21 @@ export default function StaffAccountsPage() {
     setDeletingAccountId(deleteChallenge.account.id);
     setDeleteChallenge((current) => current && { ...current, error: '' });
     try {
-      await deleteStaffAccount(deleteChallenge.account.id, {
+      const deletedAccount = await deleteStaffAccount(deleteChallenge.account.id, {
         currentPassword: deleteChallenge.currentPassword,
         totpCode: deleteChallenge.totpCode,
       });
+      const remainingAccounts = accounts.filter((account) => account.id !== deletedAccount.id);
+      setAccounts(remainingAccounts);
+      setRoleCode((current) => (
+        current === 'IT_ADMINISTRATOR' || remainingAccounts.some((account) => account.roleCode === current)
+          ? firstAvailableStaffRole(remainingAccounts)
+          : current
+      ));
       setDeleteChallenge(null);
       setNotice(
         `${deleteChallenge.account.name}'s account was deleted. Regulatory records remain with anonymized attribution.`,
       );
-      await loadAccounts();
     } catch (requestError) {
       setDeleteChallenge((current) => current && ({
         ...current,
@@ -311,19 +339,19 @@ export default function StaffAccountsPage() {
             <select className="field-input" onChange={(event) => setRoleCode(event.target.value)} value={roleCode}>
               {STAFF_ROLES.map(([code, label]) => (
                 <option
-                  disabled={code === 'SENIOR_REGISTRAR' && Boolean(existingSeniorRegistrar)}
+                  disabled={code !== 'IT_ADMINISTRATOR' && assignedRoleCodes.has(code)}
                   key={code}
                   value={code}
                 >
-                  {code === 'SENIOR_REGISTRAR' && existingSeniorRegistrar
-                    ? `${label} (already assigned)`
+                  {code !== 'IT_ADMINISTRATOR' && assignedRoleCodes.has(code)
+                    ? `${label} (assigned to ${assignedRoleOwners[code].names.join(', ')})`
                     : label}
                 </option>
               ))}
             </select>
-            {existingSeniorRegistrar && (
+            {assignedRoleLabels.length > 0 && (
               <span className="mt-1 block text-xs font-normal text-slate-500">
-                Senior Registrar is already assigned to {existingSeniorRegistrar.name}. Change that account's role before creating another.
+                These roles are assigned, including to accounts with setup pending: {assignedRoleLabels.join('; ')}. IT Administrator can be assigned more than once.
               </span>
             )}
           </label>
@@ -463,11 +491,13 @@ export default function StaffAccountsPage() {
                       >
                         {STAFF_ROLES.map(([code, label]) => (
                           <option
-                            disabled={code === 'SENIOR_REGISTRAR' && account.roleCode !== 'SENIOR_REGISTRAR' && Boolean(existingSeniorRegistrar)}
+                            disabled={code !== 'IT_ADMINISTRATOR' && code !== account.roleCode && assignedRoleCodes.has(code)}
                             key={code}
                             value={code}
                           >
-                            {label}
+                            {code !== 'IT_ADMINISTRATOR' && assignedRoleOwners[code]
+                              ? `${label} (assigned to ${assignedRoleOwners[code].names.join(', ')})`
+                              : label}
                           </option>
                         ))}
                       </select>

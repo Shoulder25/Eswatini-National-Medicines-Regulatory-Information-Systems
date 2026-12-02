@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import PasswordInput from '../components/PasswordInput.jsx';
+import { changeTemporaryPassword } from '../services/auth.js';
 
 function Brand({ inverse = false }) {
   return (
@@ -19,6 +20,12 @@ function Brand({ inverse = false }) {
   );
 }
 
+function formatCountdown(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return `${minutes}:${String(remainingSeconds).padStart(2, '0')}`;
+}
+
 export default function LoginPage() {
   const navigate = useNavigate();
   const { phase, user, error: sessionError, signIn, retry } = useAuth();
@@ -26,13 +33,31 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [temporaryNewPassword, setTemporaryNewPassword] = useState('');
+  const [temporaryConfirmPassword, setTemporaryConfirmPassword] = useState('');
+  const [showTemporaryPassword, setShowTemporaryPassword] = useState(false);
+  const [showTemporaryConfirmation, setShowTemporaryConfirmation] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
   const [usingRecoveryCode, setUsingRecoveryCode] = useState(false);
   const [formError, setFormError] = useState(null);
+  const [rateLimitRemaining, setRateLimitRemaining] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (rateLimitRemaining <= 0) return undefined;
+    const intervalId = window.setInterval(() => {
+      setRateLimitRemaining((remaining) => Math.max(remaining - 1, 0));
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [rateLimitRemaining > 0]);
+
   if (phase === 'authenticated' && user) return <Navigate to="/dashboard" replace />;
+
+  function reportFormError(error) {
+    setFormError(error);
+    setRateLimitRemaining(error.status === 429 ? error.retryAfterSeconds : 0);
+  }
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -48,10 +73,48 @@ export default function LoginPage() {
             : { totpCode: totpCode.trim() })
           : {}),
       });
+      if (result?.passwordChangeRequired) {
+        setStep(3);
+        setFormError(null);
+        return;
+      }
       if (result?.mfaEnrollmentRequired) navigate('/enroll-mfa', { replace: true });
       if (result?.mfaRequired) setStep(2);
     } catch (error) {
-      setFormError(error);
+      reportFormError(error);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleTemporaryPasswordChange(event) {
+    event.preventDefault();
+    setFormError(null);
+    if (temporaryNewPassword.length < 12 || temporaryNewPassword.length > 1024) {
+      setFormError(new Error('Your new password must be at least 12 characters.'));
+      return;
+    }
+    if (temporaryNewPassword !== temporaryConfirmPassword) {
+      setFormError(new Error('The new passwords do not match.'));
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await changeTemporaryPassword({
+        email: email.trim(),
+        currentPassword: password,
+        newPassword: temporaryNewPassword,
+      });
+      setPassword(temporaryNewPassword);
+      setStep(1);
+      setTemporaryNewPassword('');
+      setTemporaryConfirmPassword('');
+      const result = await signIn({ email: email.trim(), password: temporaryNewPassword });
+      if (result?.mfaEnrollmentRequired) navigate('/enroll-mfa', { replace: true });
+      if (result?.mfaRequired) setStep(2);
+    } catch (error) {
+      reportFormError(error);
     } finally {
       setSubmitting(false);
     }
@@ -62,6 +125,8 @@ export default function LoginPage() {
     setTotpCode('');
     setRecoveryCode('');
     setUsingRecoveryCode(false);
+    setTemporaryNewPassword('');
+    setTemporaryConfirmPassword('');
     setFormError(null);
   }
 
@@ -96,14 +161,18 @@ export default function LoginPage() {
               <img alt="eNMRIS" className="mx-auto h-20 w-32 rounded-xl object-contain" src="/logo.jpg" />
             </div>
             <div className="mb-4">
-              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-teal">Staff portal · Step {step} of 2</p>
+              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-teal">
+                {step === 3 ? 'Account security' : `Staff portal · Step ${step} of 2`}
+              </p>
               <h2 className="mt-2 text-2xl font-semibold tracking-tight text-ink">
-                {step === 1 ? 'Welcome back' : 'Verify your authenticator'}
+                {step === 1 ? 'Welcome back' : step === 2 ? 'Verify your authenticator' : 'Change your temporary password'}
               </h2>
               <p className="mt-1 text-xs leading-5 text-slate-600">
                 {step === 1
                   ? 'Enter your work email and password to continue.'
-                  : 'Enter the current 6-digit code from your authenticator app.'}
+                  : step === 2
+                    ? 'Enter the current 6-digit code from your authenticator app.'
+                    : 'Set a new password to secure your account before continuing to authenticator setup.'}
               </p>
             </div>
 
@@ -119,13 +188,15 @@ export default function LoginPage() {
             {formError && (
               <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800" role="alert">
                 <p>{formError.message}</p>
-                {formError.requestId && (
-                  <p className="mt-2 text-xs text-rose-700">Support reference: {formError.requestId}</p>
+                {rateLimitRemaining > 0 && (
+                  <p className="mt-2 text-sm font-semibold text-rose-700" role="status">
+                    You can try again in {formatCountdown(rateLimitRemaining)}.
+                  </p>
                 )}
               </div>
             )}
 
-            <form className="space-y-4" onSubmit={handleSubmit}>
+            <form className="space-y-4" onSubmit={step === 3 ? handleTemporaryPasswordChange : handleSubmit}>
               {step === 1 ? (
                 <>
                   <div>
@@ -157,6 +228,39 @@ export default function LoginPage() {
                     />
                   </div>
                 </>
+              ) : step === 3 ? (
+                <>
+                  <div>
+                    <label className="field-label text-left text-xs" htmlFor="temporary-new-password">New password</label>
+                    <PasswordInput
+                      autoComplete="new-password"
+                      className="py-2"
+                      id="temporary-new-password"
+                      minLength={12}
+                      name="new-password"
+                      onChange={(event) => setTemporaryNewPassword(event.target.value)}
+                      onToggle={() => setShowTemporaryPassword((current) => !current)}
+                      required
+                      value={temporaryNewPassword}
+                      visible={showTemporaryPassword}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label text-left text-xs" htmlFor="temporary-confirm-password">Confirm new password</label>
+                    <PasswordInput
+                      autoComplete="new-password"
+                      className="py-2"
+                      id="temporary-confirm-password"
+                      minLength={12}
+                      name="confirm-new-password"
+                      onChange={(event) => setTemporaryConfirmPassword(event.target.value)}
+                      onToggle={() => setShowTemporaryConfirmation((current) => !current)}
+                      required
+                      value={temporaryConfirmPassword}
+                      visible={showTemporaryConfirmation}
+                    />
+                  </div>
+                </>
               ) : (
                 <div>
                   <label className="field-label text-left text-xs" htmlFor={usingRecoveryCode ? 'recoveryCode' : 'totpCode'}>
@@ -181,8 +285,10 @@ export default function LoginPage() {
                 </div>
               )}
 
-              <button className="button-primary w-full" disabled={submitting} type="submit">
-                {submitting ? 'Checking securely…' : step === 1 ? 'Continue' : 'Sign in securely'}
+              <button className="button-primary w-full" disabled={submitting || rateLimitRemaining > 0} type="submit">
+                {submitting
+                  ? step === 3 ? 'Updating password…' : 'Checking securely…'
+                  : step === 1 ? 'Continue' : step === 2 ? 'Sign in securely' : 'Change password and continue'}
                 {!submitting && <span aria-hidden="true">→</span>}
               </button>
             </form>
@@ -196,6 +302,11 @@ export default function LoginPage() {
                   ← Use a different account
                 </button>
               </>
+            )}
+            {step === 3 && (
+              <button className="mt-4 w-full text-sm font-semibold text-slate-600 hover:text-ink" onClick={returnToCredentials} type="button">
+                ← Use a different account
+              </button>
             )}
 
             <div className="mt-4 border-t border-slate-100 pt-3 text-center text-xs leading-5 text-slate-500">

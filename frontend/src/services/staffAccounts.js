@@ -41,8 +41,8 @@ export function getStaffAccounts() {
   return request('/');
 }
 
-export function createStaffAccount({ name, email, roleCode }) {
-  return request('/', { method: 'POST', body: { name, email, roleCode } });
+export function createStaffAccount({ name, email, roleCode, onboardingMethod, temporaryPassword }) {
+  return request('/', { method: 'POST', body: { name, email, roleCode, onboardingMethod, temporaryPassword } });
 }
 
 export function updateStaffAccount(id, changes) {
@@ -51,6 +51,10 @@ export function updateStaffAccount(id, changes) {
 
 export function resetStaffCredentials(id) {
   return request(`/${encodeURIComponent(id)}/reset-credentials`, { method: 'POST', body: {} });
+}
+
+export function issueTemporaryPassword(id) {
+  return request(`/${encodeURIComponent(id)}/temporary-password`, { method: 'POST', body: {} });
 }
 
 export function inspectStaffSetupToken(token) {

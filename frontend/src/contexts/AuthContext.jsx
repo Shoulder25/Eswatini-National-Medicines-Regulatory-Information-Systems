@@ -61,6 +61,9 @@ export function AuthProvider({ children }) {
 
   const signIn = useCallback(async (credentials) => {
     const result = await login(credentials);
+    if (result.passwordChangeRequired) {
+      return { passwordChangeRequired: true };
+    }
     if (result.mfaEnrollmentRequired) {
       setPendingMfaEnrollment({
         token: result.enrollmentToken,

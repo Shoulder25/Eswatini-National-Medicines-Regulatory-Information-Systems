@@ -48,10 +48,10 @@ Fresh mode only runs against an empty database. It creates the schema, loads the
 **Existing database**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-database.ps1 -Mode upgrade -From 18
+powershell -ExecutionPolicy Bypass -File .\setup-database.ps1 -Mode upgrade -From 20
 ```
 
-Set `-From` to the first migration not yet applied; `-To` defaults to the latest numbered migration. Upgrade mode creates a backup under `%USERPROFILE%\enmris-backups` before applying migrations. For a database already migrated through 17, use `-From 18`; for one already migrated through 18, use `-From 19`. Never rerun migrations that have already been applied, and never use fresh mode on an existing database.
+Set `-From` to the first migration not yet applied; `-To` defaults to the latest numbered migration. Upgrade mode creates a backup under `%USERPROFILE%\enmris-backups` before applying migrations. For a database already migrated through 17, use `-From 18`; through 18, use `-From 19`; and through 19, use `-From 20` to apply the temporary-password migration. Migrations 19 and 20 are safe to retry after a partial run; do not rerun earlier migrations, and never use fresh mode on an existing database.
 
 The connection defaults are host `127.0.0.1`, port `3306`, user `root`, and database `enmris`. Override them with `-DbHost`, `-Port`, `-User`, or `-Database` as needed.
 
@@ -68,7 +68,7 @@ Create a restricted MySQL account for the application. The full, ready-to-run sc
 | `roles`, `role_permissions`, `app_user_permissions`                                              | `SELECT`                                      |
 | `audit_log`                                                                                      | `SELECT`, `INSERT` only                       |
 
-Column-scoped `UPDATE` on `app_users` is limited to: `password_hash`, `role_code`, `totp_secret_encrypted`, `totp_last_used_step`, `mfa_enrollment_token_hash`, `mfa_enrollment_expires_at`, `mfa_enrollment_secret_encrypted`, `mfa_enabled`, and `active`.
+Column-scoped `UPDATE` on `app_users` is limited to: `email`, `password_hash`, `password_change_required`, `role_code`, `totp_secret_encrypted`, `totp_last_used_step`, `mfa_enrollment_token_hash`, `mfa_enrollment_expires_at`, `mfa_enrollment_secret_encrypted`, `mfa_enabled`, and `active`.
 
 Do not grant table-wide `UPDATE` on `app_users` or `UPDATE`/`DELETE` on `audit_log`. Role changes are available only through the IT Administrator-authorized API.
 
@@ -187,7 +187,7 @@ CREATE USER 'eNMRIS'@'127.0.0.1'
 GRANT SELECT, INSERT ON enmris.app_users
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT UPDATE (
-  password_hash, role_code, totp_secret_encrypted, totp_last_used_step,
+  email, password_hash, password_change_required, role_code, totp_secret_encrypted, totp_last_used_step,
   mfa_enrollment_token_hash, mfa_enrollment_expires_at,
   mfa_enrollment_secret_encrypted, mfa_enabled, active
 ) ON enmris.app_users

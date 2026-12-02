@@ -121,6 +121,11 @@ function createStaffAccountsRouter({ database, authenticate }) {
   const router = express.Router();
   const manageSystem = requirePermission(PERMISSION_CODES.MANAGE_SYSTEM);
 
+  router.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   router.get('/', authenticate, manageSystem, async (req, res, next) => {
     let connection;
     try {
@@ -128,6 +133,7 @@ function createStaffAccountsRouter({ database, authenticate }) {
       const [users] = await connection.execute(
         `SELECT u.id, u.name, u.email, u.role_code AS roleCode,
                 r.display_label AS roleLabel, u.active, u.mfa_enabled AS mfaEnabled,
+                u.password_change_required AS passwordChangeRequired,
                 u.created_at AS createdAt
          FROM app_users u
          JOIN roles r ON r.role_code = u.role_code
@@ -145,12 +151,19 @@ function createStaffAccountsRouter({ database, authenticate }) {
 
   router.post('/', authenticate, requireSameOrigin, manageSystem, async (req, res, next) => {
     const { name, email, roleCode } = req.body || {};
+    const onboardingMethod = req.body?.onboardingMethod || 'EMAIL_SETUP';
+    const temporaryPassword = req.body?.temporaryPassword;
     if (
       typeof name !== 'string' || !name.trim() || name.length > 160 ||
       typeof email !== 'string' || email.length > 254 ||
-      !STAFF_ROLE_CODES.includes(roleCode)
+      !STAFF_ROLE_CODES.includes(roleCode) ||
+      !['EMAIL_SETUP', 'TEMPORARY_PASSWORD'].includes(onboardingMethod) ||
+      (
+        onboardingMethod === 'TEMPORARY_PASSWORD' &&
+        (typeof temporaryPassword !== 'string' || temporaryPassword.length < PASSWORD_MIN_LENGTH || temporaryPassword.length > 1024)
+      )
     ) {
-      return respondError(res, req, 400, 'INVALID_REQUEST', 'A valid name, email, and staff role are required');
+      return respondError(res, req, 400, 'INVALID_REQUEST', 'A valid name, email, staff role, onboarding method, and temporary password are required');
     }
     const emailResult = validateEmailAddress(email);
     if (!emailResult.valid) {
@@ -179,11 +192,34 @@ function createStaffAccountsRouter({ database, authenticate }) {
         role_code: roleCode,
       };
       await connection.execute(
-        `INSERT INTO app_users (id, name, email, password_hash, role_code, active)
-         VALUES (?, ?, ?, ?, ?, TRUE)`,
-        [user.id, user.name, user.email, await hashPassword(crypto.randomBytes(48).toString('base64url')), roleCode],
+        `INSERT INTO app_users
+           (id, name, email, password_hash, role_code, active, password_change_required)
+         VALUES (?, ?, ?, ?, ?, TRUE, ?)`,
+        [
+          user.id,
+          user.name,
+          user.email,
+          await hashPassword(
+            onboardingMethod === 'TEMPORARY_PASSWORD'
+              ? temporaryPassword
+              : crypto.randomBytes(48).toString('base64url'),
+          ),
+          roleCode,
+          onboardingMethod === 'TEMPORARY_PASSWORD',
+        ],
       );
-      setup = await createSetupToken(connection, user, req.requestId, req.user.id);
+      if (onboardingMethod === 'EMAIL_SETUP') {
+        setup = await createSetupToken(connection, user, req.requestId, req.user.id);
+      } else {
+        await writeAudit(connection, {
+          actorId: req.user.id,
+          action: 'STAFF_TEMPORARY_PASSWORD_CREATED',
+          entityName: 'app_users',
+          recordId: user.id,
+          afterValue: { roleCode, passwordChangeRequired: true, mfaEnabled: false },
+          requestId: req.requestId,
+        });
+      }
       await connection.commit();
     } catch (error) {
       if (connection) await connection.rollback().catch(() => {});
@@ -193,6 +229,15 @@ function createStaffAccountsRouter({ database, authenticate }) {
       return next(error);
     } finally {
       if (connection) connection.release();
+    }
+
+    if (onboardingMethod === 'TEMPORARY_PASSWORD') {
+      return res.status(201).json({
+        data: {
+          id: user.id,
+          onboardingMethod,
+        },
+      });
     }
 
     try {
@@ -207,13 +252,18 @@ function createStaffAccountsRouter({ database, authenticate }) {
   });
 
   router.patch('/:id', authenticate, requireSameOrigin, manageSystem, async (req, res, next) => {
-    const { active, roleCode } = req.body || {};
+    const { active, email, roleCode } = req.body || {};
     if (
-      (active === undefined && roleCode === undefined) ||
+      (active === undefined && email === undefined && roleCode === undefined) ||
       (active !== undefined && typeof active !== 'boolean') ||
+      (email !== undefined && (typeof email !== 'string' || email.length > 254)) ||
       (roleCode !== undefined && !STAFF_ROLE_CODES.includes(roleCode))
     ) {
-      return respondError(res, req, 400, 'INVALID_REQUEST', 'Provide a valid active status or staff role');
+      return respondError(res, req, 400, 'INVALID_REQUEST', 'Provide a valid email, active status, or staff role');
+    }
+    const emailResult = email === undefined ? null : validateEmailAddress(email);
+    if (emailResult && !emailResult.valid) {
+      return respondError(res, req, 400, 'EMAIL_NOT_ALLOWED', 'The email address is not allowed by the configured policy');
     }
     if (req.params.id === req.user.id) {
       return respondError(res, req, 400, 'SELF_MODIFICATION_NOT_ALLOWED', 'Use a different IT Administrator to change your own account');
@@ -224,7 +274,7 @@ function createStaffAccountsRouter({ database, authenticate }) {
       connection = await getUtcConnection(database);
       await connection.beginTransaction();
       const [users] = await connection.execute(
-        'SELECT id, role_code, active FROM app_users WHERE id = ? FOR UPDATE',
+        'SELECT id, email, role_code, active FROM app_users WHERE id = ? FOR UPDATE',
         [req.params.id],
       );
       const user = users[0];
@@ -234,6 +284,7 @@ function createStaffAccountsRouter({ database, authenticate }) {
       }
       const nextRole = roleCode || user.role_code;
       const nextActive = typeof active === 'boolean' ? active : Boolean(user.active);
+      const nextEmail = emailResult?.email || user.email;
       if (
         user.role_code === ROLE_CODES.IT_ADMINISTRATOR &&
         user.active &&
@@ -252,10 +303,10 @@ function createStaffAccountsRouter({ database, authenticate }) {
       }
 
       await connection.execute(
-        'UPDATE app_users SET role_code = ?, active = ? WHERE id = ?',
-        [nextRole, nextActive, user.id],
+        'UPDATE app_users SET email = ?, role_code = ?, active = ? WHERE id = ?',
+        [nextEmail, nextRole, nextActive, user.id],
       );
-      if (!nextActive) {
+      if (!nextActive || nextEmail !== user.email) {
         await connection.execute(
           'UPDATE app_sessions SET revoked_at = UTC_TIMESTAMP(3) WHERE user_id = ? AND revoked_at IS NULL',
           [user.id],
@@ -272,14 +323,17 @@ function createStaffAccountsRouter({ database, authenticate }) {
         action: 'STAFF_ACCOUNT_UPDATED',
         entityName: 'app_users',
         recordId: user.id,
-        beforeValue: { roleCode: user.role_code, active: Boolean(user.active) },
-        afterValue: { roleCode: nextRole, active: nextActive },
+        beforeValue: { email: user.email, roleCode: user.role_code, active: Boolean(user.active) },
+        afterValue: { email: nextEmail, roleCode: nextRole, active: nextActive },
         requestId: req.requestId,
       });
       await connection.commit();
-      return res.status(200).json({ data: { id: user.id, roleCode: nextRole, active: nextActive } });
+      return res.status(200).json({ data: { id: user.id, email: nextEmail, roleCode: nextRole, active: nextActive } });
     } catch (error) {
       if (connection) await connection.rollback().catch(() => {});
+      if (error.code === 'ER_DUP_ENTRY') {
+        return respondError(res, req, 409, 'EMAIL_ALREADY_EXISTS', 'An account already uses this email address');
+      }
       return next(error);
     } finally {
       if (connection) connection.release();
@@ -308,7 +362,8 @@ function createStaffAccountsRouter({ database, authenticate }) {
       }
       await connection.execute(
         `UPDATE app_users
-         SET password_hash = ?, mfa_enabled = FALSE, totp_secret_encrypted = NULL,
+         SET password_hash = ?, password_change_required = FALSE,
+             mfa_enabled = FALSE, totp_secret_encrypted = NULL,
              totp_last_used_step = NULL, mfa_enrollment_token_hash = NULL,
              mfa_enrollment_expires_at = NULL, mfa_enrollment_secret_encrypted = NULL
          WHERE id = ?`,
@@ -348,6 +403,79 @@ function createStaffAccountsRouter({ database, authenticate }) {
       return res.status(200).json({ data: { id: user.id, deliveryStatus: 'SENT' } });
     } catch (error) {
       return next(error);
+    }
+  });
+
+  router.post('/:id/temporary-password', authenticate, requireSameOrigin, manageSystem, async (req, res, next) => {
+    if (req.params.id === req.user.id) {
+      return respondError(res, req, 400, 'SELF_RESET_NOT_ALLOWED', 'Use another IT Administrator to issue your temporary password');
+    }
+
+    const temporaryPassword = crypto.randomBytes(24).toString('base64url');
+    let connection;
+    try {
+      connection = await getUtcConnection(database);
+      await connection.beginTransaction();
+      const [users] = await connection.execute(
+        `SELECT id, name, role_code, mfa_enabled FROM app_users
+         WHERE id = ? AND active = TRUE FOR UPDATE`,
+        [req.params.id],
+      );
+      const user = users[0];
+      if (!user || !STAFF_ROLE_CODES.includes(user.role_code)) {
+        await connection.rollback();
+        return respondError(res, req, 404, 'STAFF_NOT_FOUND', 'Active staff account was not found');
+      }
+      if (Number(user.mfa_enabled) !== 1) {
+        await connection.rollback();
+        return respondError(
+          res,
+          req,
+          409,
+          'STAFF_SETUP_PENDING',
+          'Temporary password reissue is available only after the staff member completes setup',
+        );
+      }
+
+      await connection.execute(
+        `UPDATE app_users
+         SET password_hash = ?, password_change_required = TRUE,
+             mfa_enabled = FALSE, totp_secret_encrypted = NULL, totp_last_used_step = NULL,
+             mfa_enrollment_token_hash = NULL, mfa_enrollment_expires_at = NULL,
+             mfa_enrollment_secret_encrypted = NULL
+         WHERE id = ? AND active = TRUE`,
+        [await hashPassword(temporaryPassword), user.id],
+      );
+      await connection.execute(
+        `UPDATE app_sessions SET revoked_at = UTC_TIMESTAMP(3)
+         WHERE user_id = ? AND revoked_at IS NULL`,
+        [user.id],
+      );
+      await connection.execute(
+        'DELETE FROM user_recovery_codes WHERE user_id = ? AND used_at IS NULL',
+        [user.id],
+      );
+      await connection.execute(
+        `UPDATE staff_account_setup_tokens
+         SET used_at = UTC_TIMESTAMP(3)
+         WHERE user_id = ? AND used_at IS NULL`,
+        [user.id],
+      );
+      await writeAudit(connection, {
+        actorId: req.user.id,
+        action: 'STAFF_TEMPORARY_PASSWORD_ISSUED',
+        entityName: 'app_users',
+        recordId: user.id,
+        afterValue: { roleCode: user.role_code, passwordChangeRequired: true, mfaEnabled: false },
+        requestId: req.requestId,
+      });
+      await connection.commit();
+      return res.status(200).json({ data: { id: user.id, temporaryPassword } });
+    } catch (error) {
+      if (connection) await connection.rollback().catch(() => {});
+      return next(error);
+    } finally {
+      if (connection) connection.release();
     }
   });
 
@@ -432,7 +560,8 @@ function createStaffAccountsRouter({ database, authenticate }) {
       await connection.execute(
         `UPDATE app_users
          SET password_hash = ?, totp_secret_encrypted = ?, totp_last_used_step = ?,
-             mfa_enabled = TRUE, mfa_enrollment_secret_encrypted = NULL,
+             mfa_enabled = TRUE, password_change_required = FALSE,
+             mfa_enrollment_secret_encrypted = NULL,
              mfa_enrollment_token_hash = NULL, mfa_enrollment_expires_at = NULL
          WHERE id = ?`,
         [

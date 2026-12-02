@@ -128,7 +128,8 @@ function createAuthRouter({ database }) {
         `SELECT u.id, u.name, u.email, u.password_hash,
                 u.role_code AS role, u.role_code,
                 account_role.display_label AS role_label,
-                u.totp_secret_encrypted, u.totp_last_used_step, u.mfa_enabled
+                u.totp_secret_encrypted, u.totp_last_used_step, u.mfa_enabled,
+                u.password_change_required
          FROM app_users u
          JOIN roles account_role ON account_role.role_code = u.role_code
          WHERE u.email = ? AND u.active = TRUE LIMIT 1 FOR UPDATE`,
@@ -145,6 +146,23 @@ function createAuthRouter({ database }) {
           roleCode: user.role_code,
         })
         : [];
+
+      if (user && passwordMatches && permissions.length > 0 && Number(user.password_change_required) === 1) {
+        await connection.execute(
+          `UPDATE auth_login_attempts SET failure_count = 0, locked_until = NULL
+           WHERE bucket_hash = ?`,
+          [bucketHash],
+        );
+        await writeAudit(connection, {
+          actorId: user.id,
+          action: 'TEMPORARY_PASSWORD_LOGIN',
+          entityName: 'app_users',
+          recordId: user.id,
+          requestId: req.requestId,
+        });
+        await connection.commit();
+        return res.status(200).json({ data: { passwordChangeRequired: true } });
+      }
 
       if (
         user &&
@@ -332,6 +350,139 @@ function createAuthRouter({ database }) {
       if (connection) {
         connection.release();
       }
+    }
+  });
+
+  router.post('/temporary-password/change', async (req, res, next) => {
+    if (!originIsAllowed(req)) {
+      return errorResponse(res, req, 403, 'CSRF_REJECTED', 'Request origin is not allowed');
+    }
+    const { email, currentPassword, newPassword } = req.body || {};
+    if (
+      typeof email !== 'string' || !email.trim() || email.length > 254 ||
+      typeof currentPassword !== 'string' || !currentPassword || currentPassword.length > 1024 ||
+      typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 1024
+    ) {
+      return errorResponse(res, req, 400, 'INVALID_REQUEST', 'A valid account, temporary password, and new password of at least 12 characters are required');
+    }
+
+    let bucketHash;
+    try {
+      bucketHash = createLoginBucket(email, req.ip || 'unknown', process.env.AUTH_RATE_LIMIT_KEY);
+    } catch (error) {
+      console.error('Temporary password configuration error:', error.message);
+      return errorResponse(res, req, 503, 'AUTH_UNAVAILABLE', 'Authentication is not configured');
+    }
+
+    let connection;
+    try {
+      connection = await getUtcConnection(database);
+      await connection.beginTransaction();
+      await connection.execute(
+        `INSERT IGNORE INTO auth_login_attempts
+           (bucket_hash, window_started_at, failure_count, locked_until)
+         VALUES (?, UTC_TIMESTAMP(3), 0, NULL)`,
+        [bucketHash],
+      );
+      const [attemptRows] = await connection.execute(
+        `SELECT failure_count, locked_until,
+                window_started_at > DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) AS window_active
+         FROM auth_login_attempts WHERE bucket_hash = ? FOR UPDATE`,
+        [LOGIN_WINDOW_MINUTES, bucketHash],
+      );
+      const attempt = attemptRows[0] || { failure_count: 0, locked_until: null, window_active: 1 };
+      if (attempt.locked_until && new Date(attempt.locked_until).getTime() > Date.now()) {
+        await connection.commit();
+        return errorResponse(res, req, 429, 'RATE_LIMITED', 'Too many verification attempts; try again later', LOGIN_WINDOW_MINUTES * 60);
+      }
+
+      let failures = Number(attempt.failure_count) || 0;
+      if (!Number(attempt.window_active)) {
+        failures = 0;
+        await connection.execute(
+          `UPDATE auth_login_attempts
+           SET window_started_at = UTC_TIMESTAMP(3), failure_count = 0, locked_until = NULL
+           WHERE bucket_hash = ?`,
+          [bucketHash],
+        );
+      }
+
+      const [users] = await connection.execute(
+        `SELECT id, password_hash, password_change_required
+         FROM app_users WHERE LOWER(email) = LOWER(?) AND active = TRUE
+         LIMIT 1 FOR UPDATE`,
+        [email.trim()],
+      );
+      const account = users[0];
+      const passwordMatches = await verifyPassword(
+        currentPassword,
+        account ? account.password_hash : await dummyPasswordHash,
+      );
+      if (!account || !passwordMatches || Number(account.password_change_required) !== 1) {
+        failures += 1;
+        const locked = failures >= MAX_LOGIN_FAILURES;
+        await connection.execute(
+          `UPDATE auth_login_attempts
+           SET failure_count = ?, locked_until = ${locked ? 'DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)' : 'NULL'}
+           WHERE bucket_hash = ?`,
+          [failures, bucketHash],
+        );
+        if (account) {
+          await writeAudit(connection, {
+            actorId: account.id,
+            action: 'TEMPORARY_PASSWORD_CHANGE_FAILED',
+            entityName: 'app_users',
+            recordId: account.id,
+            requestId: req.requestId,
+          });
+        }
+        await connection.commit();
+        return errorResponse(
+          res,
+          req,
+          locked ? 429 : 401,
+          locked ? 'RATE_LIMITED' : 'INVALID_TEMPORARY_PASSWORD',
+          locked ? 'Too many verification attempts; try again later' : 'The temporary password is invalid or no longer active',
+          locked ? LOGIN_WINDOW_MINUTES * 60 : undefined,
+        );
+      }
+
+      if (await verifyPassword(newPassword, account.password_hash)) {
+        await connection.commit();
+        return errorResponse(res, req, 400, 'PASSWORD_UNCHANGED', 'Choose a new password different from your temporary password');
+      }
+
+      // TODO: Require an authenticator challenge here after MFA enrollment is available before this forced-change step.
+      await connection.execute(
+        `UPDATE app_users
+         SET password_hash = ?, password_change_required = FALSE
+         WHERE id = ? AND active = TRUE AND password_change_required = TRUE`,
+        [await hashPassword(newPassword), account.id],
+      );
+      await connection.execute(
+        `UPDATE app_sessions SET revoked_at = UTC_TIMESTAMP(3)
+         WHERE user_id = ? AND revoked_at IS NULL`,
+        [account.id],
+      );
+      await connection.execute(
+        `UPDATE auth_login_attempts SET failure_count = 0, locked_until = NULL
+         WHERE bucket_hash = ?`,
+        [bucketHash],
+      );
+      await writeAudit(connection, {
+        actorId: account.id,
+        action: 'TEMPORARY_PASSWORD_CHANGED',
+        entityName: 'app_users',
+        recordId: account.id,
+        requestId: req.requestId,
+      });
+      await connection.commit();
+      return res.status(200).json({ data: { message: 'Temporary password changed' } });
+    } catch (error) {
+      if (connection) await connection.rollback().catch(() => {});
+      return next(error);
+    } finally {
+      if (connection) connection.release();
     }
   });
 

@@ -233,6 +233,123 @@ test('staff password sign-in returns an in-memory MFA enrollment challenge', asy
   }
 });
 
+test('temporary password sign-in requires replacement before MFA enrollment', async () => {
+  const originalPassword = 'administrator-issued-temporary-password';
+  const replacementPassword = 'a-new-password-for-the-registrar';
+  let passwordHash = await hashPassword(originalPassword);
+  let passwordChangeRequired = 1;
+  const user = {
+    id: '2c1f37f4-0933-4f4e-b3ba-b1eb187c54f6',
+    name: 'Senior Registrar',
+    email: 'registrar@example.test',
+    role: 'SENIOR_REGISTRAR',
+    role_code: 'SENIOR_REGISTRAR',
+    role_label: 'Senior Registrar',
+    totp_secret_encrypted: null,
+    totp_last_used_step: null,
+    mfa_enabled: 0,
+  };
+  const statements = [];
+  const connection = {
+    async query() {},
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async execute(sql, values = []) {
+      statements.push({ sql, values });
+      if (sql.includes('SELECT failure_count')) {
+        return [[{ failure_count: 0, locked_until: null, window_active: 1 }], []];
+      }
+      if (sql.includes('FROM app_users u')) {
+        return [[{ ...user, password_hash: passwordHash, password_change_required: passwordChangeRequired }], []];
+      }
+      if (sql.includes('permission_code FROM role_permissions')) {
+        return [[{ permission_code: 'manage_registration' }], []];
+      }
+      if (sql.includes('SELECT id, password_hash, password_change_required')) {
+        return [[{ id: user.id, password_hash: passwordHash, password_change_required: passwordChangeRequired }], []];
+      }
+      if (sql.includes('SET password_hash = ?, password_change_required = FALSE')) {
+        passwordHash = values[0];
+        passwordChangeRequired = 0;
+        return [{ affectedRows: 1 }, []];
+      }
+      return [{ affectedRows: 1 }, []];
+    },
+  };
+  const database = {
+    async query() {
+      return [[{ ok: 1 }], []];
+    },
+    async getConnection() {
+      return connection;
+    },
+  };
+  const previousEncryptionKey = process.env.AUTH_ENCRYPTION_KEY;
+  const previousRateLimitKey = process.env.AUTH_RATE_LIMIT_KEY;
+  const previousAppOrigin = process.env.APP_ORIGIN;
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.AUTH_ENCRYPTION_KEY = encryptionKey;
+  process.env.AUTH_RATE_LIMIT_KEY = rateLimitKey;
+  process.env.APP_ORIGIN = 'http://localhost:5173';
+  process.env.NODE_ENV = 'test';
+  const server = createApp({ database }).listen(0, '127.0.0.1');
+
+  try {
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const login = async (password) => {
+      const response = await fetch(`${origin}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: user.email, password }),
+      });
+      return { response, body: await response.json() };
+    };
+
+    const initialLogin = await login(originalPassword);
+    assert.equal(initialLogin.response.status, 200);
+    assert.deepEqual(initialLogin.body.data, { passwordChangeRequired: true });
+    assert.equal(initialLogin.response.headers.get('set-cookie'), null);
+
+    const changed = await fetch(`${origin}/api/v1/auth/temporary-password/change`, {
+      method: 'POST',
+      headers: {
+        origin: process.env.APP_ORIGIN,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: user.email,
+        currentPassword: originalPassword,
+        newPassword: replacementPassword,
+      }),
+    });
+    const changedBody = await changed.json();
+    assert.equal(changed.status, 200);
+    assert.equal(passwordChangeRequired, 0);
+    assert.equal(await verifyPassword(replacementPassword, passwordHash), true);
+    assert.equal(JSON.stringify(changedBody).includes(replacementPassword), false);
+    assert.ok(statements.some(({ sql }) => sql.includes('UPDATE app_sessions SET revoked_at')));
+
+    const nextLogin = await login(replacementPassword);
+    assert.equal(nextLogin.response.status, 200);
+    assert.equal(nextLogin.body.data.mfaEnrollmentRequired, true);
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+    if (previousEncryptionKey === undefined) delete process.env.AUTH_ENCRYPTION_KEY;
+    else process.env.AUTH_ENCRYPTION_KEY = previousEncryptionKey;
+    if (previousRateLimitKey === undefined) delete process.env.AUTH_RATE_LIMIT_KEY;
+    else process.env.AUTH_RATE_LIMIT_KEY = previousRateLimitKey;
+    if (previousAppOrigin === undefined) delete process.env.APP_ORIGIN;
+    else process.env.APP_ORIGIN = previousAppOrigin;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});
+
 test('Product Registration password sign-in requires first-time authenticator enrollment', async () => {
   const passwordHash = await hashPassword('a-long-example-passphrase');
   const user = {

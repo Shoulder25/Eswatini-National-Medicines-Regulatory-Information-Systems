@@ -1,9 +1,10 @@
 class AuthApiError extends Error {
-  constructor(message, status, requestId) {
+  constructor(message, status, requestId, retryAfterSeconds) {
     super(message);
     this.name = 'AuthApiError';
     this.status = status;
     this.requestId = requestId;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -30,10 +31,15 @@ async function request(path, { method = 'GET', body } = {}) {
   }
 
   if (!response.ok) {
+    const retryAfterHeader = response.headers.get('Retry-After');
+    const retryAfterSeconds = retryAfterHeader && /^\d+$/.test(retryAfterHeader)
+      ? Number(retryAfterHeader)
+      : 0;
     throw new AuthApiError(
       payload?.error?.message || 'The request could not be completed.',
       response.status,
       payload?.requestId,
+      retryAfterSeconds,
     );
   }
 
@@ -44,6 +50,13 @@ export function login({ email, password, totpCode, recoveryCode }) {
   return request('/login', {
     method: 'POST',
     body: { email, password, totpCode, recoveryCode },
+  });
+}
+
+export function changeTemporaryPassword({ email, currentPassword, newPassword }) {
+  return request('/temporary-password/change', {
+    method: 'POST',
+    body: { email, currentPassword, newPassword },
   });
 }
 

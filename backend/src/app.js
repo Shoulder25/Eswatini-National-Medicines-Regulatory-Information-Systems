@@ -227,6 +227,9 @@ function createApp({ database }) {
       error.code === 'ER_NO_SUCH_TABLE' &&
       /admin_bootstrap_challenges|staff_account_setup_tokens|user_recovery_codes|registration_applications|registration_evaluations|establishment_applications|establishment_inspections|controlled_substance_permits|controlled_substance_quota_usage|pharmacovigilance_reports|batches|recalls|recall_batches|auth_login_attempts|role_permissions|\broles\b/i.test(schemaMessage)
     ) || (
+      error.code === 'ER_SP_DOES_NOT_EXIST' &&
+      /purge_staff_account_audit_history/i.test(schemaMessage)
+    ) || (
       error.code === 'ER_BAD_FIELD_ERROR' &&
       /role_code|actor_role_code|actor_role_label|totp_last_used_step|mfa_enrollment_token_hash|mfa_enrollment_expires_at|mfa_enrollment_secret_encrypted|phone_number|job_title|department|password_change_required|registration_applications|registration_evaluations/i.test(schemaMessage)
     );

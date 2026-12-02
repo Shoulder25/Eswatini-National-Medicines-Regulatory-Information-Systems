@@ -16,7 +16,7 @@
   -Mode upgrade  Existing database. Runs migrations from -From to -To
                  (default: highest numbered file), in order. -From must be
                  the first migration not yet applied. A backup is saved first
-                 unless -NoBackup is given. Migrations 19 and 20 can be safely
+                 unless -NoBackup is given. Migrations 19 to 21 can be safely
                  retried after a partial run.
 
   -BaselineThrough  Highest migration number already represented in
@@ -40,6 +40,10 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\database\setup-database.ps1 -Mode upgrade -From 20
   Applies migration 20 when the database is already migrated through 19.
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\database\setup-database.ps1 -Mode upgrade -From 21
+  Applies migration 21 when the database is already migrated through 20.
 #>
 [CmdletBinding()]
 param(
@@ -248,7 +252,7 @@ try {
     $files = @($From..$To | ForEach-Object { Get-SqlFile $_ })
     Write-Host 'These files will be run, in this order:'
     $files | ForEach-Object { Write-Host "  $($_.Name)" }
-    Write-Warning 'Verify -From is the first unapplied migration. Only migrations 19 and 20 are safe to retry; earlier migrations must not be rerun.'
+    Write-Warning 'Verify -From is the first unapplied migration. Only migrations 19 through 21 are safe to retry; earlier migrations must not be rerun.'
     Confirm-Continue "This will change the existing '$Database' database."
 
     if (-not $NoBackup) {

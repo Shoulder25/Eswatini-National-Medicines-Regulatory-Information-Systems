@@ -5,7 +5,7 @@ const test = require('node:test');
 const { PERMISSION_CODES } = require('../src/config/roles');
 const { createDashboardRouter } = require('../src/routes/dashboard');
 
-test('dashboard summary counts registered medicines expiring within 90 days', async () => {
+test('dashboard summary counts registration statuses and medicines expiring within 90 days', async () => {
   let sql;
   const database = {
     async getConnection() {
@@ -13,7 +13,14 @@ test('dashboard summary counts registered medicines expiring within 90 days', as
         async query() {},
         async execute(statement) {
           sql = statement;
-          return [[{ expiring_soon: 2 }], []];
+          return [[{
+            registered: 356,
+            pending: 9,
+            expired: 37,
+            suspended: 6,
+            revoked: 4,
+            expiring_soon: 2,
+          }], []];
         },
         release() {},
       };
@@ -35,6 +42,11 @@ test('dashboard summary counts registered medicines expiring within 90 days', as
     const body = await response.json();
 
     assert.equal(response.status, 200);
+    assert.equal(body.data.registered, 356);
+    assert.equal(body.data.pending, 9);
+    assert.equal(body.data.expired, 37);
+    assert.equal(body.data.suspended, 6);
+    assert.equal(body.data.revoked, 4);
     assert.equal(body.data.expiring_soon, 2);
     assert.equal('active_sessions' in body.data, false);
     assert.match(sql, /expiry_date BETWEEN UTC_DATE\(\) AND DATE_ADD\(UTC_DATE\(\), INTERVAL 90 DAY\)/);

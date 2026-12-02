@@ -131,12 +131,12 @@ export default function ITAdminDashboardPage() {
             </SidebarLink>
           </div>
         </nav>
-        <div className="mt-5 border-t border-slate-200 pt-4">
-          <Link className="block rounded-xl px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50" onClick={() => setMenuOpen(false)} to="/my-account">
+        <div className="mt-auto border-t border-slate-200 pt-4">
+          <Link className="side-nav-link" onClick={() => setMenuOpen(false)} to="/my-account">
             My account
           </Link>
           <button
-            className="w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            className="side-nav-link w-full text-left"
             disabled={signingOut}
             onClick={handleSignOut}
             type="button"

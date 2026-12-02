@@ -5,14 +5,17 @@ const { requirePermission } = require('../middleware/authorization');
 const { requireSameOrigin } = require('../middleware/csrf');
 const { PERMISSION_CODES, ROLE_CODES } = require('../config/roles');
 const {
+  createLoginBucket,
   createRecoveryCodes,
   createTotpEnrollment,
+  decodeKey,
   decryptTotpSecret,
   encryptTotpSecret,
   buildTotpUri,
   getTotpStep,
   hashPassword,
   hashSessionToken,
+  verifyPassword,
 } = require('../services/auth');
 const { writeAudit } = require('../services/audit');
 const { validateEmailAddress } = require('../services/email-domain');
@@ -29,6 +32,8 @@ const STAFF_ROLE_CODES = Object.freeze([
 ]);
 const SETUP_TOKEN_HOURS = 24;
 const PASSWORD_MIN_LENGTH = 12;
+const DELETE_STEP_UP_WINDOW_MINUTES = 15;
+const DELETE_STEP_UP_MAX_FAILURES = 5;
 
 function respondError(res, req, status, code, message) {
   return res.status(status).json({
@@ -177,12 +182,28 @@ function createStaffAccountsRouter({ database, authenticate }) {
       connection = await getUtcConnection(database);
       await connection.beginTransaction();
       const [roles] = await connection.execute(
-        `SELECT role_code FROM roles WHERE role_code = ? AND active = TRUE`,
+        `SELECT role_code FROM roles WHERE role_code = ? AND active = TRUE FOR UPDATE`,
         [roleCode],
       );
       if (!roles[0]) {
         await connection.rollback();
         return respondError(res, req, 400, 'INVALID_ROLE', 'The selected staff role is unavailable');
+      }
+      if (roleCode === ROLE_CODES.SENIOR_REGISTRAR) {
+        const [registrars] = await connection.execute(
+          'SELECT id FROM app_users WHERE role_code = ? LIMIT 1 FOR UPDATE',
+          [ROLE_CODES.SENIOR_REGISTRAR],
+        );
+        if (registrars.length > 0) {
+          await connection.rollback();
+          return respondError(
+            res,
+            req,
+            409,
+            'SENIOR_REGISTRAR_ALREADY_ASSIGNED',
+            "A Senior Registrar account already exists. Change that account's role before assigning this role to someone else",
+          );
+        }
       }
 
       user = {
@@ -273,6 +294,12 @@ function createStaffAccountsRouter({ database, authenticate }) {
     try {
       connection = await getUtcConnection(database);
       await connection.beginTransaction();
+      if (roleCode === ROLE_CODES.SENIOR_REGISTRAR) {
+        await connection.execute(
+          'SELECT role_code FROM roles WHERE role_code = ? FOR UPDATE',
+          [ROLE_CODES.SENIOR_REGISTRAR],
+        );
+      }
       const [users] = await connection.execute(
         'SELECT id, email, role_code, active FROM app_users WHERE id = ? FOR UPDATE',
         [req.params.id],
@@ -285,6 +312,22 @@ function createStaffAccountsRouter({ database, authenticate }) {
       const nextRole = roleCode || user.role_code;
       const nextActive = typeof active === 'boolean' ? active : Boolean(user.active);
       const nextEmail = emailResult?.email || user.email;
+      if (nextRole === ROLE_CODES.SENIOR_REGISTRAR && user.role_code !== ROLE_CODES.SENIOR_REGISTRAR) {
+        const [registrars] = await connection.execute(
+          'SELECT id FROM app_users WHERE role_code = ? AND id <> ? LIMIT 1 FOR UPDATE',
+          [ROLE_CODES.SENIOR_REGISTRAR, user.id],
+        );
+        if (registrars.length > 0) {
+          await connection.rollback();
+          return respondError(
+            res,
+            req,
+            409,
+            'SENIOR_REGISTRAR_ALREADY_ASSIGNED',
+            "A Senior Registrar account already exists. Change that account's role before assigning this role to someone else",
+          );
+        }
+      }
       if (
         user.role_code === ROLE_CODES.IT_ADMINISTRATOR &&
         user.active &&
@@ -334,6 +377,185 @@ function createStaffAccountsRouter({ database, authenticate }) {
       if (error.code === 'ER_DUP_ENTRY') {
         return respondError(res, req, 409, 'EMAIL_ALREADY_EXISTS', 'An account already uses this email address');
       }
+      return next(error);
+    } finally {
+      if (connection) connection.release();
+    }
+  });
+
+  router.delete('/:id', authenticate, requireSameOrigin, manageSystem, async (req, res, next) => {
+    const { currentPassword, totpCode } = req.body || {};
+    if (
+      typeof currentPassword !== 'string' || currentPassword.length === 0 || currentPassword.length > 1024 ||
+      typeof totpCode !== 'string' || !/^\d{6}$/.test(totpCode)
+    ) {
+      return respondError(res, req, 400, 'INVALID_REQUEST', 'Enter your current password and six-digit authenticator code');
+    }
+    if (req.params.id === req.user.id) {
+      return respondError(res, req, 400, 'SELF_DELETION_NOT_ALLOWED', 'Use a different IT Administrator to delete this account');
+    }
+
+    let bucketHash;
+    try {
+      decodeKey(process.env.AUTH_ENCRYPTION_KEY, 'AUTH_ENCRYPTION_KEY');
+      bucketHash = createLoginBucket(req.user.email, req.ip || 'unknown', process.env.AUTH_RATE_LIMIT_KEY);
+    } catch (error) {
+      console.error('Staff account deletion authentication configuration error:', error.message);
+      return respondError(res, req, 503, 'AUTH_UNAVAILABLE', 'Account deletion authentication is not configured');
+    }
+
+    let connection;
+    try {
+      connection = await getUtcConnection(database);
+      await connection.beginTransaction();
+      await connection.execute(
+        `INSERT IGNORE INTO auth_login_attempts (bucket_hash, window_started_at, failure_count, locked_until)
+         VALUES (?, UTC_TIMESTAMP(3), 0, NULL)`,
+        [bucketHash],
+      );
+      const [attemptRows] = await connection.execute(
+        `SELECT failure_count, locked_until,
+                window_started_at > DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) AS window_active
+         FROM auth_login_attempts WHERE bucket_hash = ? FOR UPDATE`,
+        [DELETE_STEP_UP_WINDOW_MINUTES, bucketHash],
+      );
+      const attempt = attemptRows[0] || { failure_count: 0, locked_until: null, window_active: 1 };
+      if (attempt.locked_until && new Date(attempt.locked_until).getTime() > Date.now()) {
+        await connection.commit();
+        res.setHeader('Retry-After', String(DELETE_STEP_UP_WINDOW_MINUTES * 60));
+        return respondError(res, req, 429, 'RATE_LIMITED', 'Too many verification attempts; try again later');
+      }
+
+      let failures = Number(attempt.failure_count) || 0;
+      if (!Number(attempt.window_active)) {
+        failures = 0;
+        await connection.execute(
+          `UPDATE auth_login_attempts
+           SET window_started_at = UTC_TIMESTAMP(3), failure_count = 0, locked_until = NULL
+           WHERE bucket_hash = ?`,
+          [bucketHash],
+        );
+      }
+
+      const userIds = [req.user.id, req.params.id].sort();
+      const [users] = await connection.execute(
+        `SELECT id, name, email, role_code, active, password_hash,
+                totp_secret_encrypted, totp_last_used_step, mfa_enabled
+         FROM app_users WHERE id IN (?, ?) ORDER BY id FOR UPDATE`,
+        userIds,
+      );
+      const actor = users.find((user) => user.id === req.user.id);
+      const target = users.find((user) => user.id === req.params.id);
+      if (!actor || !actor.active) {
+        await connection.rollback();
+        return respondError(res, req, 401, 'UNAUTHORIZED', 'Authentication is required');
+      }
+      if (!target || !STAFF_ROLE_CODES.includes(target.role_code)) {
+        await connection.rollback();
+        return respondError(res, req, 404, 'STAFF_NOT_FOUND', 'Staff account was not found');
+      }
+      if (target.role_code === ROLE_CODES.IT_ADMINISTRATOR && target.active) {
+        const [otherAdmins] = await connection.execute(
+          `SELECT id FROM app_users
+           WHERE role_code = ? AND active = TRUE AND id <> ?
+           FOR UPDATE`,
+          [ROLE_CODES.IT_ADMINISTRATOR, target.id],
+        );
+        if (otherAdmins.length === 0) {
+          await connection.rollback();
+          return respondError(res, req, 409, 'LAST_IT_ADMINISTRATOR', 'At least one active IT Administrator must remain');
+        }
+      }
+
+      const passwordMatches = await verifyPassword(currentPassword, actor.password_hash);
+      let codeStep = null;
+      if (passwordMatches && actor.mfa_enabled && actor.totp_secret_encrypted) {
+        const secret = decryptTotpSecret(actor.totp_secret_encrypted, process.env.AUTH_ENCRYPTION_KEY);
+        codeStep = getTotpStep(secret, totpCode, 1);
+      }
+      const previousStep = actor.totp_last_used_step === null
+        ? null
+        : Number(actor.totp_last_used_step);
+      if (!passwordMatches || codeStep === null || (previousStep !== null && codeStep <= previousStep)) {
+        failures += 1;
+        const locked = failures >= DELETE_STEP_UP_MAX_FAILURES;
+        await connection.execute(
+          `UPDATE auth_login_attempts
+           SET failure_count = ?, locked_until = ${locked ? 'DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)' : 'NULL'}
+           WHERE bucket_hash = ?`,
+          [failures, bucketHash],
+        );
+        await connection.commit();
+        if (locked) {
+          res.setHeader('Retry-After', String(DELETE_STEP_UP_WINDOW_MINUTES * 60));
+        }
+        return respondError(
+          res,
+          req,
+          locked ? 429 : 401,
+          locked ? 'RATE_LIMITED' : 'STEP_UP_AUTHENTICATION_FAILED',
+          locked
+            ? 'Too many verification attempts; try again later'
+            : 'The administrator password or authenticator code is incorrect',
+          locked ? DELETE_STEP_UP_WINDOW_MINUTES * 60 : undefined,
+        );
+      }
+
+      const [consumedCode] = await connection.execute(
+        `UPDATE app_users SET totp_last_used_step = ?
+         WHERE id = ? AND (totp_last_used_step IS NULL OR totp_last_used_step < ?)`,
+        [codeStep, actor.id, codeStep],
+      );
+      if (consumedCode.affectedRows !== 1) {
+        await connection.rollback();
+        return respondError(res, req, 401, 'STEP_UP_AUTHENTICATION_FAILED', 'The authenticator code has already been used');
+      }
+
+      await connection.execute(
+        `UPDATE auth_login_attempts SET failure_count = 0, locked_until = NULL
+         WHERE bucket_hash = ?`,
+        [bucketHash],
+      );
+      await connection.execute('DELETE FROM app_sessions WHERE user_id = ?', [target.id]);
+      await connection.execute('DELETE FROM user_recovery_codes WHERE user_id = ?', [target.id]);
+      await connection.execute('DELETE FROM staff_account_setup_tokens WHERE user_id = ?', [target.id]);
+      await connection.execute('DELETE FROM app_user_permissions WHERE user_id = ?', [target.id]);
+      await connection.execute('CALL purge_staff_account_audit_history(?)', [target.id]);
+      await connection.execute(
+        `UPDATE app_users
+         SET name = 'Deleted staff account',
+             email = ?,
+             password_hash = ?,
+             role_code = ?,
+             active = FALSE,
+             totp_secret_encrypted = NULL,
+             totp_last_used_step = NULL,
+             mfa_enrollment_token_hash = NULL,
+             mfa_enrollment_expires_at = NULL,
+             mfa_enrollment_secret_encrypted = NULL,
+             mfa_enabled = FALSE,
+             password_change_required = FALSE
+         WHERE id = ?`,
+        [
+          `deleted+${target.id}@invalid.local`,
+          await hashPassword(crypto.randomBytes(48).toString('base64url')),
+          ROLE_CODES.SYSTEM,
+          target.id,
+        ],
+      );
+      await writeAudit(connection, {
+        actorId: actor.id,
+        action: 'STAFF_ACCOUNT_DELETED',
+        entityName: 'app_users',
+        recordId: target.id,
+        beforeValue: { roleCode: target.role_code },
+        afterValue: { accountDeleted: true, regulatoryRecordsRetained: true },
+        requestId: req.requestId,
+      });
+      await connection.commit();
+      return res.status(200).json({ data: { id: target.id, deleted: true } });
+    } catch (error) {
+      if (connection) await connection.rollback().catch(() => {});
       return next(error);
     } finally {
       if (connection) connection.release();

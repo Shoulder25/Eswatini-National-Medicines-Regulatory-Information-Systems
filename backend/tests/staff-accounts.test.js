@@ -1,10 +1,17 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { once } = require('node:events');
 const express = require('express');
 const test = require('node:test');
 const nodemailer = require('nodemailer');
+const OTPAuth = require('otpauth');
 const { createStaffAccountsRouter } = require('../src/routes/staff-accounts');
-const { verifyPassword } = require('../src/services/auth');
+const {
+  encryptTotpSecret,
+  getTotpStep,
+  hashPassword,
+  verifyPassword,
+} = require('../src/services/auth');
 
 test('staff account listing is restricted to callers with system-management permission', async () => {
   const app = express();
@@ -46,6 +53,9 @@ test('IT Administrator can create a direct-role staff account and email a one-ti
       statements.push({ sql, values });
       if (sql.includes('SELECT role_code FROM roles')) {
         return [[{ role_code: 'SENIOR_REGISTRAR' }], []];
+      }
+      if (sql.includes('SELECT id FROM app_users WHERE role_code = ?')) {
+        return [[], []];
       }
       if (sql.includes('SELECT account_role.role_code AS role_code')) {
         return [[{ role_code: 'IT_ADMINISTRATOR', display_label: 'IT Administrator' }], []];
@@ -148,6 +158,134 @@ test('IT Administrator can create a direct-role staff account and email a one-ti
   }
 });
 
+test('IT Administrator cannot create a second Senior Registrar account', async () => {
+  const statements = [];
+  const previousAllowedDomains = process.env.ALLOWED_EMAIL_DOMAINS;
+  process.env.ALLOWED_EMAIL_DOMAINS = 'example.test';
+  const database = {
+    async getConnection() {
+      return {
+        async query() {},
+        async beginTransaction() {},
+        async commit() {},
+        async rollback() {},
+        release() {},
+        async execute(sql, values = []) {
+          statements.push({ sql, values });
+          if (sql.includes('SELECT role_code FROM roles')) {
+            return [[{ role_code: 'SENIOR_REGISTRAR' }], []];
+          }
+          if (sql.includes('SELECT id FROM app_users WHERE role_code = ?')) {
+            return [[{ id: 'existing-registrar' }], []];
+          }
+          return [{ affectedRows: 1 }, []];
+        },
+      };
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.requestId = 'duplicate-registrar-create-test';
+    next();
+  });
+  const authenticate = (req, res, next) => {
+    req.user = { id: 'admin-user', permissions: ['manage_system'] };
+    next();
+  };
+  app.use('/api/v1/staff-accounts', createStaffAccountsRouter({ database, authenticate }));
+  const server = app.listen(0, '127.0.0.1');
+
+  try {
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const response = await fetch(`${origin}/api/v1/staff-accounts`, {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Another Registrar',
+        email: 'another-registrar@example.test',
+        roleCode: 'SENIOR_REGISTRAR',
+      }),
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 409);
+    assert.equal(body.error.code, 'SENIOR_REGISTRAR_ALREADY_ASSIGNED');
+    assert.equal(statements.some(({ sql }) => sql.includes('INSERT INTO app_users')), false);
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+    if (previousAllowedDomains === undefined) delete process.env.ALLOWED_EMAIL_DOMAINS;
+    else process.env.ALLOWED_EMAIL_DOMAINS = previousAllowedDomains;
+  }
+});
+
+test('IT Administrator cannot assign the Senior Registrar role to another staff account', async () => {
+  const statements = [];
+  const database = {
+    async getConnection() {
+      return {
+        async query() {},
+        async beginTransaction() {},
+        async commit() {},
+        async rollback() {},
+        release() {},
+        async execute(sql, values = []) {
+          statements.push({ sql, values });
+          if (sql.includes('SELECT role_code FROM roles WHERE role_code = ? FOR UPDATE')) {
+            return [[{ role_code: 'SENIOR_REGISTRAR' }], []];
+          }
+          if (sql.includes('SELECT id, email, role_code, active FROM app_users')) {
+            return [[{
+              id: 'target-user',
+              email: 'target@example.test',
+              role_code: 'PRODUCT_REGISTRATION',
+              active: 1,
+            }], []];
+          }
+          if (sql.includes('SELECT id FROM app_users WHERE role_code = ? AND id <> ?')) {
+            return [[{ id: 'existing-registrar' }], []];
+          }
+          return [{ affectedRows: 1 }, []];
+        },
+      };
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.requestId = 'duplicate-registrar-role-change-test';
+    next();
+  });
+  const authenticate = (req, res, next) => {
+    req.user = { id: 'admin-user', permissions: ['manage_system'] };
+    next();
+  };
+  app.use('/api/v1/staff-accounts', createStaffAccountsRouter({ database, authenticate }));
+  const server = app.listen(0, '127.0.0.1');
+
+  try {
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const response = await fetch(`${origin}/api/v1/staff-accounts/target-user`, {
+      method: 'PATCH',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ roleCode: 'SENIOR_REGISTRAR' }),
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 409);
+    assert.equal(body.error.code, 'SENIOR_REGISTRAR_ALREADY_ASSIGNED');
+    assert.equal(statements.some(({ sql }) => sql.includes('UPDATE app_users SET email =')), false);
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
 test('IT Administrator can create a staff account with a one-time temporary password instead of email', async () => {
   const statements = [];
   let insertedPasswordHash;
@@ -161,6 +299,9 @@ test('IT Administrator can create a staff account with a one-time temporary pass
       statements.push({ sql, values });
       if (sql.includes('SELECT role_code FROM roles')) {
         return [[{ role_code: 'SENIOR_REGISTRAR' }], []];
+      }
+      if (sql.includes('SELECT id FROM app_users WHERE role_code = ?')) {
+        return [[], []];
       }
       if (sql.includes('INSERT INTO app_users')) {
         insertedPasswordHash = values[3];
@@ -458,6 +599,143 @@ test('IT Administrator can change a staff email and invalidate existing sessions
     assert.deepEqual(userUpdate.values, ['new@example.test', 'SENIOR_REGISTRAR', true, 'target-user']);
     assert.ok(statements.some(({ sql }) => sql.includes('UPDATE app_sessions SET revoked_at')));
     assert.ok(statements.some(({ sql }) => sql.includes('UPDATE staff_account_setup_tokens')));
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+    Object.entries(env).forEach(([name, value]) => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    });
+  }
+});
+
+test('staff account deletion verifies both administrator factors and removes account authentication history', async () => {
+  const statements = [];
+  let failures = 0;
+  const env = {
+    AUTH_ENCRYPTION_KEY: process.env.AUTH_ENCRYPTION_KEY,
+    AUTH_RATE_LIMIT_KEY: process.env.AUTH_RATE_LIMIT_KEY,
+  };
+  process.env.AUTH_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64');
+  process.env.AUTH_RATE_LIMIT_KEY = crypto.randomBytes(32).toString('base64');
+  const adminPassword = 'strong-admin-password-for-test';
+  const adminPasswordHash = await hashPassword(adminPassword);
+  const totpSecret = new OTPAuth.Secret({ size: 20 });
+  const encryptedTotpSecret = encryptTotpSecret(
+    totpSecret.base32,
+    process.env.AUTH_ENCRYPTION_KEY,
+  );
+  const totp = new OTPAuth.TOTP({
+    issuer: 'eNMRIS',
+    label: 'admin',
+    algorithm: 'SHA1',
+    digits: 6,
+    period: 30,
+    secret: totpSecret,
+  });
+  const validTotpCode = totp.generate();
+  let invalidTotpCode = '000000';
+  while (getTotpStep(totpSecret.base32, invalidTotpCode, 1) !== null) {
+    invalidTotpCode = String((Number(invalidTotpCode) + 1) % 1_000_000).padStart(6, '0');
+  }
+  const actor = {
+    id: 'admin-user',
+    name: 'IT Admin',
+    email: 'admin@example.test',
+    role_code: 'IT_ADMINISTRATOR',
+    active: 1,
+    password_hash: adminPasswordHash,
+    totp_secret_encrypted: encryptedTotpSecret,
+    totp_last_used_step: null,
+    mfa_enabled: 1,
+  };
+  const target = {
+    id: 'target-user',
+    name: 'Staff Member',
+    email: 'staff@example.test',
+    role_code: 'PRODUCT_REGISTRATION',
+    active: 1,
+  };
+  const connection = {
+    async query() {},
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async execute(sql, values = []) {
+      statements.push({ sql, values });
+      if (sql.includes('FROM auth_login_attempts WHERE bucket_hash')) {
+        return [[{ failure_count: failures, locked_until: null, window_active: 1 }], []];
+      }
+      if (sql.includes('FROM app_users WHERE id IN (?, ?)')) {
+        return [[actor, target], []];
+      }
+      if (sql.includes('UPDATE auth_login_attempts') && sql.includes('SET failure_count = ?, locked_until')) {
+        failures = values[0];
+      }
+      if (sql.includes('SELECT account_role.role_code AS role_code')) {
+        return [[{ role_code: 'IT_ADMINISTRATOR', display_label: 'IT Administrator' }], []];
+      }
+      return [{ affectedRows: 1 }, []];
+    },
+  };
+  const database = {
+    async getConnection() {
+      return connection;
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.requestId = 'staff-delete-step-up-test';
+    next();
+  });
+  const authenticate = (req, res, next) => {
+    req.user = {
+      id: actor.id,
+      email: actor.email,
+      permissions: ['manage_system'],
+    };
+    next();
+  };
+  app.use('/api/v1/staff-accounts', createStaffAccountsRouter({ database, authenticate }));
+  const server = app.listen(0, '127.0.0.1');
+
+  async function sendDelete(currentPassword, totpCode) {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    return fetch(`${origin}/api/v1/staff-accounts/${target.id}`, {
+      method: 'DELETE',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ currentPassword, totpCode }),
+    });
+  }
+
+  try {
+    await once(server, 'listening');
+    let response = await sendDelete('incorrect-password', validTotpCode);
+    assert.equal(response.status, 401);
+    assert.equal(statements.some(({ sql }) => sql.includes('CALL purge_staff_account_audit_history')), false);
+
+    response = await sendDelete(adminPassword, invalidTotpCode);
+    assert.equal(response.status, 401);
+    assert.equal(statements.some(({ sql }) => sql.includes('CALL purge_staff_account_audit_history')), false);
+
+    response = await sendDelete(adminPassword, validTotpCode);
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.data.deleted, true);
+    assert.ok(statements.some(({ sql }) => sql.includes('DELETE FROM app_sessions')));
+    assert.ok(statements.some(({ sql }) => sql.includes('DELETE FROM user_recovery_codes')));
+    assert.ok(statements.some(({ sql }) => sql.includes('DELETE FROM staff_account_setup_tokens')));
+    assert.ok(statements.some(({ sql }) => sql.includes('DELETE FROM app_user_permissions')));
+    assert.ok(statements.some(({ sql }) => sql.includes('CALL purge_staff_account_audit_history')));
+    assert.ok(statements.some(({ sql, values }) =>
+      sql.includes("SET name = 'Deleted staff account'") &&
+      values[0] === 'deleted+target-user@invalid.local' &&
+      values[2] === 'SYSTEM'));
+    assert.equal(statements.some(({ sql }) => sql.includes('DELETE FROM audit_log')), false);
+    assert.equal(JSON.stringify(statements).includes(adminPassword), false);
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));

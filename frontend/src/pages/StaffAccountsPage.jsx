@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import PasswordInput from '../components/PasswordInput.jsx';
 import {
   createStaffAccount,
+  deleteStaffAccount,
   getStaffAccounts,
   issueTemporaryPassword,
   resetStaffCredentials,
@@ -43,11 +44,18 @@ export default function StaffAccountsPage() {
   const [emailEdits, setEmailEdits] = useState({});
   const [emailChangeAccountId, setEmailChangeAccountId] = useState(null);
   const [rowAction, setRowAction] = useState(null);
+  const [deleteChallenge, setDeleteChallenge] = useState(null);
+  const [deletingAccountId, setDeletingAccountId] = useState(null);
+  const existingSeniorRegistrar = accounts.find((account) => account.roleCode === 'SENIOR_REGISTRAR');
 
   const loadAccounts = useCallback(async () => {
     setError('');
     try {
-      setAccounts(await getStaffAccounts());
+      const nextAccounts = await getStaffAccounts();
+      setAccounts(nextAccounts);
+      if (nextAccounts.some((account) => account.roleCode === 'SENIOR_REGISTRAR')) {
+        setRoleCode((current) => current === 'SENIOR_REGISTRAR' ? 'PRODUCT_REGISTRATION' : current);
+      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -134,6 +142,43 @@ export default function StaffAccountsPage() {
       await loadAccounts();
     } catch (requestError) {
       setError(requestError.message);
+    }
+  }
+
+  function requestAccountDeletion(account) {
+    setDeleteChallenge({
+      account,
+      currentPassword: '',
+      totpCode: '',
+      error: '',
+    });
+  }
+
+  async function confirmAccountDeletion(event) {
+    event.preventDefault();
+    if (!deleteChallenge) return;
+
+    setDeletingAccountId(deleteChallenge.account.id);
+    setDeleteChallenge((current) => current && { ...current, error: '' });
+    try {
+      await deleteStaffAccount(deleteChallenge.account.id, {
+        currentPassword: deleteChallenge.currentPassword,
+        totpCode: deleteChallenge.totpCode,
+      });
+      setDeleteChallenge(null);
+      setNotice(
+        `${deleteChallenge.account.name}'s account was deleted. Regulatory records remain with anonymized attribution.`,
+      );
+      await loadAccounts();
+    } catch (requestError) {
+      setDeleteChallenge((current) => current && ({
+        ...current,
+        currentPassword: '',
+        totpCode: '',
+        error: requestError.message,
+      }));
+    } finally {
+      setDeletingAccountId(null);
     }
   }
 
@@ -264,8 +309,23 @@ export default function StaffAccountsPage() {
           </label>
           <label className="field-label md:col-span-2">Functional role
             <select className="field-input" onChange={(event) => setRoleCode(event.target.value)} value={roleCode}>
-              {STAFF_ROLES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+              {STAFF_ROLES.map(([code, label]) => (
+                <option
+                  disabled={code === 'SENIOR_REGISTRAR' && Boolean(existingSeniorRegistrar)}
+                  key={code}
+                  value={code}
+                >
+                  {code === 'SENIOR_REGISTRAR' && existingSeniorRegistrar
+                    ? `${label} (already assigned)`
+                    : label}
+                </option>
+              ))}
             </select>
+            {existingSeniorRegistrar && (
+              <span className="mt-1 block text-xs font-normal text-slate-500">
+                Senior Registrar is already assigned to {existingSeniorRegistrar.name}. Change that account's role before creating another.
+              </span>
+            )}
           </label>
           <label className="field-label md:col-span-2">Onboarding method
             <select
@@ -401,7 +461,15 @@ export default function StaffAccountsPage() {
                         onChange={(event) => changeRole(account, event.target.value)}
                         value={account.roleCode}
                       >
-                        {STAFF_ROLES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                        {STAFF_ROLES.map(([code, label]) => (
+                          <option
+                            disabled={code === 'SENIOR_REGISTRAR' && account.roleCode !== 'SENIOR_REGISTRAR' && Boolean(existingSeniorRegistrar)}
+                            key={code}
+                            value={code}
+                          >
+                            {label}
+                          </option>
+                        ))}
                       </select>
                     </td>
                     <td className="py-4 pr-4 align-middle">
@@ -422,6 +490,14 @@ export default function StaffAccountsPage() {
                             {temporaryPasswordAccountId === account.id ? 'Issuing…' : 'Issue temporary password'}
                           </button>
                         )}
+                        <button
+                          className="button-secondary border-rose-200 px-3 py-2 text-xs text-rose-700 hover:bg-rose-50"
+                          disabled={account.id === user.id || Boolean(deletingAccountId)}
+                          onClick={() => requestAccountDeletion(account)}
+                          type="button"
+                        >
+                          Delete
+                        </button>
                       </div>
                       {rowAction?.accountId === account.id && (
                         <p
@@ -467,6 +543,77 @@ export default function StaffAccountsPage() {
                 {temporaryPasswordCopied ? 'Copied' : 'Copy password'}
               </button>
             </div>
+          </section>
+        </div>
+      )}
+      {deleteChallenge && (
+        <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-ink/50 p-4" role="presentation">
+          <section
+            aria-labelledby="delete-staff-account-title"
+            aria-modal="true"
+            className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"
+            role="dialog"
+          >
+            <h2 className="text-xl font-semibold text-ink" id="delete-staff-account-title">Delete staff account</h2>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              Delete {deleteChallenge.account.name}'s account? They will lose sign-in access. Regulatory records will remain, attributed to “Deleted staff account.”
+            </p>
+            <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
+              This also removes the account's authentication credentials, sessions, setup links, recovery codes, and audit history. This cannot be undone.
+            </p>
+            <form className="mt-5 space-y-4" onSubmit={confirmAccountDeletion}>
+              <label className="field-label">Your current IT Administrator password
+                <input
+                  autoComplete="current-password"
+                  className="field-input"
+                  maxLength={1024}
+                  onChange={(event) => setDeleteChallenge((current) => current && ({
+                    ...current,
+                    currentPassword: event.target.value,
+                  }))}
+                  required
+                  type="password"
+                  value={deleteChallenge.currentPassword}
+                />
+              </label>
+              <label className="field-label">Your six-digit authenticator code
+                <input
+                  autoComplete="one-time-code"
+                  className="field-input"
+                  inputMode="numeric"
+                  maxLength={6}
+                  onChange={(event) => setDeleteChallenge((current) => current && ({
+                    ...current,
+                    totpCode: event.target.value.replace(/\D/g, '').slice(0, 6),
+                  }))}
+                  pattern="\d{6}"
+                  required
+                  value={deleteChallenge.totpCode}
+                />
+              </label>
+              {deleteChallenge.error && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
+                  {deleteChallenge.error}
+                </p>
+              )}
+              <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                <button
+                  className="button-secondary"
+                  disabled={Boolean(deletingAccountId)}
+                  onClick={() => setDeleteChallenge(null)}
+                  type="button"
+                >
+                  Cancel
+                </button>
+                <button
+                  className="button-primary"
+                  disabled={Boolean(deletingAccountId) || !deleteChallenge.currentPassword || deleteChallenge.totpCode.length !== 6}
+                  type="submit"
+                >
+                  {deletingAccountId ? 'Verifying and deleting…' : 'Verify and delete account'}
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}

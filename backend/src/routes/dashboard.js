@@ -14,6 +14,9 @@ function createDashboardRouter({ database, authenticate }) {
            (SELECT COUNT(*) FROM products) AS products,
            (SELECT COUNT(*) FROM registrations WHERE status = 'REGISTERED') AS registered,
            (SELECT COUNT(*) FROM registrations WHERE status = 'PENDING') AS pending,
+           (SELECT COUNT(*) FROM registrations WHERE status = 'EXPIRED') AS expired,
+           (SELECT COUNT(*) FROM registrations WHERE status = 'SUSPENDED') AS suspended,
+           (SELECT COUNT(*) FROM registrations WHERE status = 'REVOKED') AS revoked,
            (SELECT COUNT(*) FROM registrations
             WHERE status = 'REGISTERED'
               AND expiry_date BETWEEN UTC_DATE() AND DATE_ADD(UTC_DATE(), INTERVAL 90 DAY)) AS expiring_soon,

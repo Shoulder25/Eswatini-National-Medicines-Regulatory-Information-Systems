@@ -35,6 +35,11 @@ function formatWaiting(value) {
   return `${days} day${days === 1 ? '' : 's'}`;
 }
 
+function waitingDays(value) {
+  const parsed = timestamp(value);
+  return parsed ? Math.floor(Math.max(0, Date.now() - parsed) / 86_400_000) : null;
+}
+
 function statusRequestLabel(status) {
   return {
     REGISTERED: 'Register medicine',
@@ -298,11 +303,23 @@ export default function SeniorRegistrarDashboardPage() {
     () => buildRecentDecisions(applications, statusRequests),
     [applications, statusRequests],
   );
-  const blockedCount = approvalQueue.filter((item) => !item.canDecide).length;
-  const activeRecalls = recalls
+  const activeRecallRecords = recalls
     .filter((recall) => recall.status === 'ACTIVE')
-    .sort((left, right) => timestamp(right.issued_at) - timestamp(left.issued_at))
-    .slice(0, 3);
+    .sort((left, right) => timestamp(right.issued_at) - timestamp(left.issued_at));
+  const activeRecalls = activeRecallRecords.slice(0, 3);
+  const overdueApprovalCount = approvalQueue.filter((item) => (waitingDays(item.date) || 0) > 3).length;
+  const recallClasses = ['I', 'II', 'III'].map((recallClass) => ({
+    label: `Class ${recallClass}`,
+    count: activeRecallRecords.filter((recall) => String(recall.recall_class).toUpperCase() === recallClass).length,
+  }));
+  const registrationStatuses = [
+    { label: 'Registered', value: summary?.registered ?? 0, color: 'bg-teal' },
+    { label: 'Expired', value: summary?.expired ?? 0, color: 'bg-slate-400' },
+    { label: 'Pending', value: summary?.pending ?? 0, color: 'bg-amber-500' },
+    { label: 'Suspended', value: summary?.suspended ?? 0, color: 'bg-ink' },
+    { label: 'Revoked', value: summary?.revoked ?? 0, color: 'bg-red-600' },
+  ];
+  const registrationTotal = registrationStatuses.reduce((total, status) => total + Number(status.value), 0);
 
   async function handleSignOut() {
     setError('');
@@ -369,9 +386,17 @@ export default function SeniorRegistrarDashboardPage() {
           <img alt="eNMRIS" className="h-24 w-full rounded-xl object-contain" src="/logo.jpg" />
         </Link>
         <p className="mb-2 mt-8 px-3 text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Overview</p>
-        <nav aria-label="Main navigation" className="space-y-1">
+        <nav aria-label="Overview navigation" className="space-y-1">
           <a aria-current="page" className="side-nav-link bg-teal/10 font-semibold text-teal" href="#top" onClick={() => setMenuOpen(false)}>Dashboard</a>
-          <a className="side-nav-link" href="#approvals" onClick={() => setMenuOpen(false)}>Approvals</a>
+        </nav>
+        <p className="mb-2 mt-7 px-3 text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Decisions</p>
+        <nav aria-label="Decisions navigation" className="space-y-1">
+          <a className="side-nav-link justify-between" href="#approvals" onClick={() => setMenuOpen(false)}>
+            <span>Approvals</span>
+            <span aria-label={`${approvalQueue.length} approvals`} className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+              {loading ? '…' : approvalQueue.length}
+            </span>
+          </a>
           <a className="side-nav-link" href="#recent-decisions" onClick={() => setMenuOpen(false)}>Decision history</a>
         </nav>
         {(mayManageRegistration || mayManageRecalls) && (
@@ -425,8 +450,8 @@ export default function SeniorRegistrarDashboardPage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
-                <span className="h-2 w-2 rounded-full bg-emerald-600" />
+              <span className="inline-flex items-center gap-2 rounded-full border border-teal/20 bg-teal/5 px-4 py-2 text-sm font-medium text-teal">
+                <span className="h-2 w-2 rounded-full bg-teal" />
                 Signed in · {displayRole}
               </span>
               <a className="button-primary" href="#approvals">Review approvals</a>
@@ -450,12 +475,14 @@ export default function SeniorRegistrarDashboardPage() {
               {
                 label: 'Awaiting your approval',
                 value: loading ? '...' : approvalQueue.length,
-                detail: blockedCount ? `${blockedCount} needs another approver` : 'Applications and status changes',
+                detail: overdueApprovalCount
+                  ? `${overdueApprovalCount} waiting more than 3 days`
+                  : 'No approvals waiting more than 3 days',
               },
               {
                 label: 'Active recalls',
                 value: loading ? '...' : summary?.active_recalls ?? 0,
-                detail: 'Current active recalls',
+                detail: recallClasses.map(({ label, count }) => `${label}: ${count}`).join(' · '),
               },
               {
                 label: 'Registered medicines',
@@ -494,9 +521,9 @@ export default function SeniorRegistrarDashboardPage() {
                   <thead className="border-y border-slate-100 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <tr>
                       <th className="px-5 py-3 font-semibold">Change</th>
-                      <th className="px-5 py-3 font-semibold">Medicine</th>
+                      <th className="px-5 py-3 font-semibold">Medicine or batch</th>
                       <th className="px-5 py-3 font-semibold">Requested by</th>
-                      <th className="px-5 py-3 font-semibold">Reason</th>
+                      <th className="px-5 py-3 font-semibold">Reason given</th>
                       <th className="px-5 py-3 font-semibold">Waiting</th>
                       <th className="px-5 py-3 text-right font-semibold">Action</th>
                     </tr>
@@ -571,21 +598,41 @@ export default function SeniorRegistrarDashboardPage() {
               )}
             </article>
             <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-              <h2 className="text-lg font-semibold text-ink">Regulatory signals</h2>
-              <dl className="mt-4 divide-y divide-slate-100">
-                <div className="flex items-center justify-between gap-3 py-3">
-                  <dt className="text-sm text-slate-600">Open safety reports</dt>
-                  <dd className="text-lg font-semibold text-ink">{loading ? '...' : summary?.open_safety_reports ?? 0}</dd>
-                </div>
-                <div className="flex items-center justify-between gap-3 py-3">
-                  <dt className="text-sm text-slate-600">Batches tracked</dt>
-                  <dd className="text-lg font-semibold text-ink">{loading ? '...' : summary?.batches ?? 0}</dd>
-                </div>
-                <div className="flex items-center justify-between gap-3 py-3">
-                  <dt className="text-sm text-slate-600">Pending registrations</dt>
-                  <dd className="text-lg font-semibold text-ink">{loading ? '...' : summary?.pending ?? 0}</dd>
-                </div>
-              </dl>
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold text-ink">Registration status</h2>
+                <Link className="text-sm font-semibold text-teal hover:underline" to="/registry-search">Open register</Link>
+              </div>
+              {loading ? (
+                <p className="mt-5 text-sm text-slate-500" role="status">Loading registration status...</p>
+              ) : (
+                <>
+                  <div
+                    aria-label="Registration status distribution"
+                    className="mt-5 flex h-3 overflow-hidden rounded-full bg-slate-100"
+                    role="img"
+                  >
+                    {registrationStatuses.filter((status) => status.value > 0).map((status) => (
+                      <span
+                        className={status.color}
+                        key={status.label}
+                        style={{ width: `${(status.value / registrationTotal) * 100}%` }}
+                      />
+                    ))}
+                  </div>
+                  <dl className="mt-4 divide-y divide-slate-100">
+                    {registrationStatuses.map((status) => (
+                      <div className="flex items-center justify-between gap-3 py-2.5" key={status.label}>
+                        <dt className="flex items-center gap-2 text-sm text-slate-700">
+                          <span aria-hidden="true" className={`h-2.5 w-2.5 rounded-sm ${status.color}`} />
+                          {status.label}
+                        </dt>
+                        <dd className="text-sm font-semibold text-ink">{status.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="mt-3 text-xs leading-5 text-slate-500">Expired registrations are listed separately from active registrations.</p>
+                </>
+              )}
             </article>
           </section>
 

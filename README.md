@@ -48,10 +48,10 @@ Fresh mode only runs against an empty database. It creates the schema, loads the
 **Existing database**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-database.ps1 -Mode upgrade -From 20
+powershell -ExecutionPolicy Bypass -File .\setup-database.ps1 -Mode upgrade -From 21
 ```
 
-Set `-From` to the first migration not yet applied; `-To` defaults to the latest numbered migration. Upgrade mode creates a backup under `%USERPROFILE%\enmris-backups` before applying migrations. For a database already migrated through 17, use `-From 18`; through 18, use `-From 19`; and through 19, use `-From 20` to apply the temporary-password migration. Migrations 19 and 20 are safe to retry after a partial run; do not rerun earlier migrations, and never use fresh mode on an existing database.
+Set `-From` to the first migration not yet applied; `-To` defaults to the latest numbered migration. Upgrade mode creates a backup under `%USERPROFILE%\enmris-backups` before applying migrations. For a database already migrated through 17, use `-From 18`; through 18, use `-From 19`; through 19, use `-From 20`; and through 20, use `-From 21` to enable secure staff-account deletion. Migrations 19 through 21 are safe to retry after a partial run; do not rerun earlier migrations, and never use fresh mode on an existing database.
 
 The connection defaults are host `127.0.0.1`, port `3306`, user `root`, and database `enmris`. Override them with `-DbHost`, `-Port`, `-User`, or `-Database` as needed.
 
@@ -62,15 +62,18 @@ Create a restricted MySQL account for the application. The full, ready-to-run sc
 | Table(s)                                                                                         | Privileges                                    |
 | ------------------------------------------------------------------------------------------------ | --------------------------------------------- |
 | `app_users`                                                                                      | `SELECT`, `INSERT`, plus column-scoped `UPDATE` (see below) |
-| `app_sessions`, `auth_login_attempts`, `staff_account_setup_tokens`                              | `SELECT`, `INSERT`, `UPDATE`                  |
+| `app_sessions`, `staff_account_setup_tokens`                                                     | `SELECT`, `INSERT`, `UPDATE`, `DELETE`        |
+| `auth_login_attempts`                                                                            | `SELECT`, `INSERT`, `UPDATE`                  |
 | `user_recovery_codes`                                                                            | `SELECT`, `INSERT`, `UPDATE`, `DELETE`        |
 | `admin_bootstrap_challenges`                                                                     | `SELECT`, `INSERT`, `DELETE`                  |
-| `roles`, `role_permissions`, `app_user_permissions`                                              | `SELECT`                                      |
+| `roles`, `role_permissions`                                                                      | `SELECT`                                      |
+| `app_user_permissions`                                                                           | `SELECT`, `DELETE`                           |
 | `audit_log`                                                                                      | `SELECT`, `INSERT` only                       |
+| `purge_staff_account_audit_history`                                                              | `EXECUTE`                                     |
 
-Column-scoped `UPDATE` on `app_users` is limited to: `email`, `password_hash`, `password_change_required`, `role_code`, `totp_secret_encrypted`, `totp_last_used_step`, `mfa_enrollment_token_hash`, `mfa_enrollment_expires_at`, `mfa_enrollment_secret_encrypted`, `mfa_enabled`, and `active`.
+Column-scoped `UPDATE` on `app_users` is limited to: `name`, `email`, `password_hash`, `password_change_required`, `role_code`, `totp_secret_encrypted`, `totp_last_used_step`, `mfa_enrollment_token_hash`, `mfa_enrollment_expires_at`, `mfa_enrollment_secret_encrypted`, `mfa_enabled`, and `active`.
 
-Do not grant table-wide `UPDATE` on `app_users` or `UPDATE`/`DELETE` on `audit_log`. Role changes are available only through the IT Administrator-authorized API.
+Do not grant table-wide `UPDATE` on `app_users` or direct `UPDATE`/`DELETE` on `audit_log`. The API can execute the narrowly scoped audit-purge procedure only during an authenticated staff-account deletion.
 
 Notes:
 
@@ -194,21 +197,25 @@ GRANT UPDATE (
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT SELECT, INSERT, UPDATE ON enmris.app_sessions
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
+GRANT DELETE ON enmris.app_sessions
+  TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT SELECT, INSERT, UPDATE ON enmris.auth_login_attempts
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
-GRANT SELECT, INSERT, UPDATE ON enmris.staff_account_setup_tokens
+GRANT SELECT, INSERT, UPDATE, DELETE ON enmris.staff_account_setup_tokens
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT SELECT, INSERT, UPDATE, DELETE ON enmris.user_recovery_codes
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT SELECT, INSERT, DELETE ON enmris.admin_bootstrap_challenges
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
-GRANT SELECT ON enmris.app_user_permissions
+GRANT SELECT, DELETE ON enmris.app_user_permissions
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT SELECT ON enmris.roles
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT SELECT ON enmris.role_permissions
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 GRANT SELECT, INSERT ON enmris.audit_log
+  TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
+GRANT EXECUTE ON PROCEDURE enmris.purge_staff_account_audit_history
   TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
 FLUSH PRIVILEGES;
 ```
@@ -218,6 +225,23 @@ Then:
 1. Run the whole script with the execute-script (lightning-bolt) button and confirm each statement succeeds in the Output panel.
 2. Rerun the `SELECT`; it should return two rows, one per host.
 3. Restart the backend with `npm start`.
+
+For an existing application database account, apply the following additional grants after migration 21 has created the audit-purge procedure:
+
+```sql
+GRANT UPDATE (name) ON enmris.app_users
+  TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
+GRANT DELETE ON enmris.app_sessions
+  TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
+GRANT DELETE ON enmris.staff_account_setup_tokens
+  TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
+GRANT SELECT, DELETE ON enmris.app_user_permissions
+  TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
+GRANT EXECUTE ON PROCEDURE enmris.purge_staff_account_audit_history
+  TO 'eNMRIS'@'localhost', 'eNMRIS'@'127.0.0.1';
+```
+
+The staff-account deletion action requires the acting administrator's current password and authenticator code. It removes login and account audit history, keeps linked regulatory records with the actor shown as `Deleted staff account`, and prevents self-deletion or deletion of the last active IT Administrator.
 4. Verify with `Invoke-RestMethod http://localhost:3000/health`. The database check should pass.
 
 Before production, rotate any temporary or shared database password and update both the MySQL accounts and `backend/.env`.

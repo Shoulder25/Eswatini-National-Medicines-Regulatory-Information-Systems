@@ -26,7 +26,6 @@ function SideNavigation({ open, onToggle, permissions, onSignOut, signingOut }) 
         </div>
         <nav className="mt-auto space-y-2" aria-label="Main navigation">
           <Link className="side-nav-link" to="/dashboard">Dashboard</Link>
-          <Link className="side-nav-link" onClick={onToggle} to="/my-account">My account</Link>
           {mayManageSystem && (
             <Link className="side-nav-link" to="/staff-accounts">
               Staff accounts
@@ -47,6 +46,7 @@ function SideNavigation({ open, onToggle, permissions, onSignOut, signingOut }) 
           {(mayManageRegistration || mayEvaluateRegistration || mayManageRecalls) && (
             <Link className="side-nav-link" to="/registry-search">Search register</Link>
           )}
+          <Link className="side-nav-link" onClick={onToggle} to="/my-account">My account</Link>
           {mayManagePharmacovigilance && (
             <Link className="side-nav-link" to="/pharmacovigilance">Pharmacovigilance</Link>
           )}

@@ -49,6 +49,10 @@ export function updateStaffAccount(id, changes) {
   return request(`/${encodeURIComponent(id)}`, { method: 'PATCH', body: changes });
 }
 
+export function deleteStaffAccount(id, credentials) {
+  return request(`/${encodeURIComponent(id)}`, { method: 'DELETE', body: credentials });
+}
+
 export function resetStaffCredentials(id) {
   return request(`/${encodeURIComponent(id)}/reset-credentials`, { method: 'POST', body: {} });
 }

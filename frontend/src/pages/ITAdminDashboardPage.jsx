@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { getApiClients } from '../services/apiClients.js';
+import { getDashboardSummary } from '../services/dashboard.js';
 import { getStaffAccounts } from '../services/staffAccounts.js';
 
 const FUNCTIONAL_ROLES = [
@@ -46,11 +47,14 @@ function MetricCard({ label, value, detail, href }) {
   );
 }
 
-function SectionHeading({ children, href, linkLabel }) {
+function SectionHeading({ children, href, linkLabel, note }) {
   return (
     <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 sm:px-6">
       <h2 className="text-lg font-semibold text-ink">{children}</h2>
-      {href && <Link className="text-sm font-semibold text-teal underline-offset-2 hover:underline" to={href}>{linkLabel}</Link>}
+      <div className="flex items-center gap-4">
+        {note && <span className="text-sm text-slate-500">{note}</span>}
+        {href && <Link className="text-sm font-semibold text-teal underline-offset-2 hover:underline" to={href}>{linkLabel}</Link>}
+      </div>
     </div>
   );
 }
@@ -74,6 +78,7 @@ export default function ITAdminDashboardPage() {
   const { user, idleTimeoutMinutes, signOut } = useAuth();
   const [staffAccounts, setStaffAccounts] = useState(null);
   const [apiClients, setApiClients] = useState(null);
+  const [summary, setSummary] = useState(null);
   const [health, setHealth] = useState(null);
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(true);
@@ -90,6 +95,7 @@ export default function ITAdminDashboardPage() {
         getStaffAccounts(),
         getApiClients(),
         getSystemHealth(),
+        getDashboardSummary(),
       ]);
       if (!active) return;
 
@@ -100,6 +106,8 @@ export default function ITAdminDashboardPage() {
       else nextErrors.clients = results[1].reason?.message || 'Could not load API clients.';
       if (results[2].status === 'fulfilled') setHealth(results[2].value);
       else nextErrors.health = results[2].reason?.message || 'Could not load system health.';
+      if (results[3].status === 'fulfilled') setSummary(results[3].value);
+      else nextErrors.summary = results[3].reason?.message || 'Could not load session summary.';
 
       setErrors(nextErrors);
       setLoading(false);
@@ -125,6 +133,7 @@ export default function ITAdminDashboardPage() {
   const firstName = user.name.trim().split(/\s+/)[0];
   const activeAccounts = (staffAccounts || []).filter((account) => Boolean(account.active));
   const inactiveCount = staffAccounts ? staffAccounts.length - activeAccounts.length : null;
+  const administratorCount = activeAccounts.filter((account) => account.roleCode === 'IT_ADMINISTRATOR').length;
   const awaitingSetup = activeAccounts.filter((account) => !account.mfaEnabled);
   const activeClients = (apiClients || []).filter((client) => Boolean(client.active) && !client.revoked_at);
   const roleCoverage = FUNCTIONAL_ROLES.map((role) => ({
@@ -155,16 +164,22 @@ export default function ITAdminDashboardPage() {
           <div>
             <p className="px-3 pb-2 text-[11px] font-bold uppercase tracking-[0.15em] text-slate-500">People and access</p>
             <SidebarLink onClick={() => setMenuOpen(false)} to="/staff-accounts">Staff accounts</SidebarLink>
+            <a className="block rounded-xl px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50" href="#roles-heading" onClick={() => setMenuOpen(false)}>
+              Roles and permissions
+            </a>
             <SidebarLink onClick={() => setMenuOpen(false)} to="/api-clients">API access</SidebarLink>
           </div>
           <div>
-            <p className="px-3 pb-2 text-[11px] font-bold uppercase tracking-[0.15em] text-slate-500">Account</p>
-            <a className="block rounded-xl px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50" href="#account">
-              My account
+            <p className="px-3 pb-2 text-[11px] font-bold uppercase tracking-[0.15em] text-slate-500">System</p>
+            <a className="block rounded-xl px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50" href="#health-heading" onClick={() => setMenuOpen(false)}>
+              System health
             </a>
           </div>
         </nav>
         <div className="mt-5 border-t border-slate-200 pt-4">
+          <a className="block rounded-xl px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50" href="#account" onClick={() => setMenuOpen(false)}>
+            My account
+          </a>
           <button
             className="w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50"
             disabled={signingOut}
@@ -195,11 +210,11 @@ export default function ITAdminDashboardPage() {
           </div>
         </header>
 
-        <main className="mx-auto max-w-[1440px] px-5 py-8 sm:px-8 lg:py-10">
+        <main className="mx-auto max-w-[1440px] px-5 py-8 sm:px-8 lg:px-10 lg:py-10">
           <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
             <div>
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-teal">System management</p>
-              <h1 className="mt-2 text-3xl font-semibold tracking-tight text-ink sm:text-4xl">Good to see you, {firstName}.</h1>
+              <h1 className="mt-2 text-3xl font-semibold leading-[1.1] tracking-tight text-ink sm:text-[40px]">Good to see you, {firstName}.</h1>
               <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
                 Manage who can sign in to eNMRIS and the access they hold. Regulatory decisions belong to staff in their functional roles.
               </p>
@@ -221,29 +236,38 @@ export default function ITAdminDashboardPage() {
             </div>
           )}
 
-          <section aria-label="Account overview" className="mt-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <section aria-label="Account overview" className="mt-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <MetricCard
-              detail={staffAccounts ? `${inactiveCount} deactivated` : errors.staff || 'Loading staff accounts…'}
+              detail={staffAccounts ? `${inactiveCount} deactivated · ${administratorCount} IT Administrator${administratorCount === 1 ? '' : 's'}` : errors.staff || 'Loading staff accounts…'}
               href="/staff-accounts"
               label="Active accounts"
               value={staffAccounts ? activeAccounts.length : '—'}
             />
             <MetricCard
-              detail={errors.staff || 'Active accounts that still need authenticator setup'}
+              detail={errors.staff || 'Active accounts awaiting authenticator setup'}
               href="/staff-accounts"
-              label="Awaiting setup"
+              label="Awaiting first sign-in"
               value={staffAccounts ? awaitingSetup.length : '—'}
+            />
+            <MetricCard
+              detail={`Sessions end after ${idleTimeoutMinutes} idle minutes`}
+              label="Signed in now"
+              value={summary ? summary.active_sessions ?? '—' : '—'}
             />
             <MetricCard
               detail={errors.clients || 'Configured integrations with active access'}
               href="/api-clients"
-              label="Active API clients"
+              label="API clients"
               value={apiClients ? activeClients.length : '—'}
             />
           </section>
 
           <section aria-labelledby="attention-heading" className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <SectionHeading href="/staff-accounts" linkLabel="Manage staff">
+            <SectionHeading
+              href="/staff-accounts"
+              linkLabel="Manage staff"
+              note={staffAccounts ? `${awaitingSetup.length + missingRoles.length} items` : loading ? 'Loading' : 'Unavailable'}
+            >
               <span id="attention-heading">Needs your attention</span>
             </SectionHeading>
             <div className="divide-y divide-slate-100">
@@ -276,9 +300,9 @@ export default function ITAdminDashboardPage() {
                   {awaitingSetup.length === 0 && missingRoles.length === 0 && (
                     <p className="px-5 py-5 text-sm text-slate-600 sm:px-6">No setup or role-coverage items need attention.</p>
                   )}
-                  {awaitingSetup.length > 3 && (
+                  {(awaitingSetup.length > 3 || missingRoles.length > 2) && (
                     <p className="px-5 py-3 text-sm text-slate-600 sm:px-6">
-                      And {awaitingSetup.length - 3} more staff accounts need setup.
+                      And {Math.max(0, awaitingSetup.length - 3) + Math.max(0, missingRoles.length - 2)} more items need attention.
                     </p>
                   )}
                 </>

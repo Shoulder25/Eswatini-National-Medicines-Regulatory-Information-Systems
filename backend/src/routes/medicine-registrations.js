@@ -29,6 +29,7 @@ function createMedicineRegistrationRouter({ database, authenticate }) {
   router.get('/', authenticate, requirePermission(
     PERMISSION_CODES.MANAGE_REGISTRATION,
     PERMISSION_CODES.EVALUATE_REGISTRATION,
+    PERMISSION_CODES.APPROVE_REGULATORY_DECISIONS,
   ), async (req, res, next) => {
     let connection;
     try {
@@ -36,9 +37,10 @@ function createMedicineRegistrationRouter({ database, authenticate }) {
       const [rows] = await connection.execute(
         `SELECT a.id, a.application_number, a.application_type, a.application_details, a.status,
                 a.submitted_at, a.evaluated_at, a.decided_at,
-                p.product_code, p.name AS product_name,
+                p.product_code, p.name AS product_name, r.status AS registration_status,
                 o.name AS holder_name, o.country_code AS holder_country,
                 e.outcome AS evaluation_outcome, e.dossier_complete,
+                e.evaluated_by AS evaluated_by_id, e.findings AS evaluation_findings,
                 submitter.name AS submitted_by_name, evaluator.name AS evaluated_by_name,
                 decider.name AS decided_by_name
          FROM registration_applications a
@@ -304,6 +306,7 @@ function createMedicineRegistrationRouter({ database, authenticate }) {
         connection = await getUtcConnection(database);
         const [rows] = await connection.execute(
           `SELECT q.id, q.registration_id, q.requested_status, q.reason, q.decision,
+                  q.requested_by AS requested_by_id,
                   q.requested_at, q.decided_at, r.registration_number, r.status AS current_status,
                   p.product_code, p.name AS product_name, requester.name AS requested_by_name,
                   decider.name AS decided_by_name

@@ -28,3 +28,5 @@ export const getMedicineRegistrations = () => request('/');
 export const createMedicineRegistration = (body) => request('/', { method: 'POST', body });
 export const evaluateMedicineRegistration = (id, body) => request(`/${encodeURIComponent(id)}/evaluate`, { method: 'POST', body });
 export const decideMedicineRegistration = (id, body) => request(`/${encodeURIComponent(id)}/decision`, { method: 'POST', body });
+export const getRegistrationStatusRequests = () => request('/status-requests');
+export const decideRegistrationStatusRequest = (id, body) => request(`/status-requests/${encodeURIComponent(id)}/decision`, { method: 'POST', body });

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { PERMISSION_CODES } from '../config/roles.js';
 import { getDashboardSummary } from '../services/dashboard.js';
 import ITAdminDashboardPage from './ITAdminDashboardPage.jsx';
+import SeniorRegistrarDashboardPage from './SeniorRegistrarDashboardPage.jsx';
 
 function SideNavigation({ open, onToggle, permissions, onSignOut, signingOut }) {
   const mayManageRegistration = permissions.includes(PERMISSION_CODES.MANAGE_REGISTRATION);
@@ -76,6 +77,10 @@ export default function DashboardPage() {
   const [menuOpen, setMenuOpen] = useState(true);
   const navigate = useNavigate();
   const [summary, setSummary] = useState(null);
+  const [summaryError, setSummaryError] = useState('');
+  const permissions = user.permissions || [];
+  const hasDedicatedDashboard = permissions.includes(PERMISSION_CODES.MANAGE_SYSTEM) ||
+    permissions.includes(PERMISSION_CODES.APPROVE_REGULATORY_DECISIONS);
 
   async function handleSignOut() {
     setLogoutError('');
@@ -88,18 +93,32 @@ export default function DashboardPage() {
     } finally {
       setSigningOut(false);
     }
-
-    useEffect(() => {
-      getDashboardSummary().then(setSummary).catch(() => setSummary(null));
-    }, []);
   }
 
+  const loadSummary = useCallback(async () => {
+    setSummaryError('');
+    try {
+      setSummary(await getDashboardSummary());
+    } catch (error) {
+      setSummary(null);
+      setSummaryError(error.message || 'Regulatory summary could not be loaded.');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hasDedicatedDashboard) {
+      loadSummary();
+    }
+  }, [hasDedicatedDashboard, loadSummary]);
+
   const firstName = user.name.trim().split(/\s+/)[0];
-  const permissions = user.permissions || [];
   const displayRole = user.roleLabel || user.roleCode || user.role;
 
   if (permissions.includes(PERMISSION_CODES.MANAGE_SYSTEM)) {
     return <ITAdminDashboardPage />;
+  }
+  if (permissions.includes(PERMISSION_CODES.APPROVE_REGULATORY_DECISIONS)) {
+    return <SeniorRegistrarDashboardPage />;
   }
 
   return (
@@ -145,6 +164,12 @@ export default function DashboardPage() {
           {logoutError && (
             <div className="mt-6 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
               {logoutError}
+            </div>
+          )}
+          {summaryError && (
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
+              <span>{summaryError}</span>
+              <button className="font-semibold underline" onClick={loadSummary} type="button">Retry summary</button>
             </div>
           )}
 

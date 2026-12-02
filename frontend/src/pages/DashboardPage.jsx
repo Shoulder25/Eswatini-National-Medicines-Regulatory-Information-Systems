@@ -5,10 +5,6 @@ import { PERMISSION_CODES } from '../config/roles.js';
 import { getDashboardSummary } from '../services/dashboard.js';
 
 function SideNavigation({ open, onToggle, permissions, onSignOut, signingOut }) {
-  const mayInviteAdmin = permissions.includes(PERMISSION_CODES.INVITE_ADMIN);
-  const mayApproveAdmin = permissions.includes(PERMISSION_CODES.APPROVE_ADMIN_REPLACEMENT);
-  const mayStartReplacement = permissions.includes(PERMISSION_CODES.START_REPLACEMENT);
-  const mayApproveReplacement = permissions.includes(PERMISSION_CODES.APPROVE_REPLACEMENT);
   const mayManageRegistration = permissions.includes(PERMISSION_CODES.MANAGE_REGISTRATION);
   const mayEvaluateRegistration = permissions.includes(PERMISSION_CODES.EVALUATE_REGISTRATION);
   const mayManageEstablishments = permissions.includes(PERMISSION_CODES.MANAGE_ESTABLISHMENT_LICENSING);
@@ -29,23 +25,10 @@ function SideNavigation({ open, onToggle, permissions, onSignOut, signingOut }) 
         <nav className="mt-auto space-y-2" aria-label="Main navigation">
           <Link className="side-nav-link" to="/dashboard">Dashboard</Link>
           <a className="side-nav-link" href="#account" onClick={onToggle}>Account</a>
-          {mayInviteAdmin && (
-            <Link className="side-nav-link" to="/admin-invitations">
-              Create Admin account
+          {mayManageSystem && (
+            <Link className="side-nav-link" to="/staff-accounts">
+              Staff accounts
             </Link>
-          )}
-          {mayApproveAdmin && !mayInviteAdmin && (
-            <Link className="side-nav-link" to="/admin-invitations">
-              Review Admin requests
-            </Link>
-          )}
-          {mayStartReplacement && (
-            <Link className="side-nav-link" to="/officer-replacements">
-              Create Staff account
-            </Link>
-          )}
-          {mayApproveReplacement && !mayStartReplacement && (
-            <Link className="side-nav-link" to="/officer-replacements">Review Staff requests</Link>
           )}
           {(mayManageRegistration || mayEvaluateRegistration) && (
             <Link className="side-nav-link" to="/medicine-registrations">Medicine registration</Link>
@@ -67,9 +50,6 @@ function SideNavigation({ open, onToggle, permissions, onSignOut, signingOut }) 
           )}
           {mayManageSystem && (
             <Link className="side-nav-link" to="/api-clients">API access</Link>
-          )}
-          {(mayInviteAdmin || mayApproveAdmin || mayStartReplacement) && (
-            <Link className="side-nav-link" to="/account-recovery">Account recovery</Link>
           )}
           <button className="side-nav-link w-full text-left" disabled={signingOut} onClick={onSignOut} type="button">
             {signingOut ? 'Signing out…' : 'Sign out'}
@@ -116,8 +96,6 @@ export default function DashboardPage() {
   const firstName = user.name.trim().split(/\s+/)[0];
   const permissions = user.permissions || [];
   const displayRole = user.roleLabel || user.roleCode || user.role;
-  const displayPosition = user.officerPositionLabel;
-  const displayFunctionalRole = user.functionalRoleLabel;
 
   return (
     <div className="min-h-screen bg-mist">
@@ -134,11 +112,7 @@ export default function DashboardPage() {
           <div className="mx-auto flex max-w-7xl items-center justify-end gap-3 px-5 py-4 sm:px-8">
             <div className="hidden text-right sm:block">
               <p className="text-sm font-semibold text-ink">{user.name}</p>
-              <p className="text-xs text-slate-500">
-                {displayRole}
-                {displayPosition ? ` · ${displayPosition}` : ''}
-                {displayFunctionalRole ? ` · ${displayFunctionalRole}` : ''}
-              </p>
+              <p className="text-xs text-slate-500">{displayRole}</p>
             </div>
             <div className="grid h-10 w-10 place-items-center rounded-full bg-teal/10 text-sm font-bold text-teal" aria-hidden="true">
               {firstName.charAt(0).toUpperCase()}

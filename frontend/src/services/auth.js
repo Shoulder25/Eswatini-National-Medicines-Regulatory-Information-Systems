@@ -47,7 +47,7 @@ export function login({ email, password, totpCode, recoveryCode }) {
   });
 }
 
-export function completeOfficerMfaEnrollment({ enrollmentToken, totpCode }) {
+export function completeMfaEnrollment({ enrollmentToken, totpCode }) {
   return request('/mfa/enrollment/complete', {
     method: 'POST',
     body: { enrollmentToken, totpCode },

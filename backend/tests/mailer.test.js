@@ -1,11 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const nodemailer = require('nodemailer');
-const {
-  sendAdminSetupEmail,
-  sendOfficerSetupEmail,
-  sendOfficerReplacementNotice,
-} = require('../src/services/mailer');
+const { sendStaffSetupEmail } = require('../src/services/mailer');
 
 test('development setup emails route to the configured allowlisted test inbox', async () => {
   const originalCreateTransport = nodemailer.createTransport;
@@ -17,9 +13,9 @@ test('development setup emails route to the configured allowlisted test inbox', 
   });
 
   try {
-    await sendAdminSetupEmail({
+    await sendStaffSetupEmail({
       email: 'admin@example.test',
-      name: 'Replacement Admin',
+      name: 'New Staff Member',
       token: 'test-only-token',
       env: {
         NODE_ENV: 'development',
@@ -56,7 +52,7 @@ test('Ethereal SMTP preserves the invitee address for viewing in Ethereal Messag
   };
 
   try {
-    await sendAdminSetupEmail({
+    await sendStaffSetupEmail({
       email: 'brionna.reichert@ethereal.email',
       name: 'Brionna Reichert',
       token: 'test-only-token',
@@ -79,7 +75,7 @@ test('Ethereal SMTP preserves the invitee address for viewing in Ethereal Messag
   }
 });
 
-test('Officer replacement emails target the configured Ethereal recipient and setup page', async () => {
+test('staff setup emails link to the staff setup page', async () => {
   const originalCreateTransport = nodemailer.createTransport;
   const messages = [];
   nodemailer.createTransport = () => ({
@@ -99,25 +95,16 @@ test('Officer replacement emails target the configured Ethereal recipient and se
   };
 
   try {
-    await sendOfficerReplacementNotice({
-      email: 'kade.bechtelar@ethereal.email',
-      officerName: 'Kade Bechtelar',
-      incomingName: 'Incoming Officer',
-      incomingEmail: 'incoming@ethereal.email',
-      outgoingPosition: 'BOARD_CHAIR',
-      env,
-    });
-    await sendOfficerSetupEmail({
+    await sendStaffSetupEmail({
       email: 'incoming@ethereal.email',
-      name: 'Incoming Officer',
+      name: 'New Staff Member',
       token: 'test-only-token',
       env,
     });
 
-    assert.equal(messages[0].to, 'kade.bechtelar@ethereal.email');
-    assert.match(messages[0].text, /BOARD CHAIR/);
-    assert.equal(messages[1].to, 'incoming@ethereal.email');
-    assert.match(messages[1].text, /\/setup-officer\?token=test-only-token/);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].to, 'incoming@ethereal.email');
+    assert.match(messages[0].text, /\/setup-staff\?token=test-only-token/);
   } finally {
     nodemailer.createTransport = originalCreateTransport;
   }
@@ -125,7 +112,7 @@ test('Officer replacement emails target the configured Ethereal recipient and se
 
 test('production refuses a configured development test inbox', async () => {
   await assert.rejects(
-    sendAdminSetupEmail({
+    sendStaffSetupEmail({
       email: 'admin@example.test',
       name: 'Replacement Admin',
       token: 'test-only-token',

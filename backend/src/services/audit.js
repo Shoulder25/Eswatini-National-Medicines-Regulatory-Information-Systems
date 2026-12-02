@@ -19,11 +19,10 @@ async function writeAudit(connection, {
       throw new Error('Cannot audit a user action without an actor ID');
     }
     const [actorRoles] = await connection.execute(
-      `SELECT COALESCE(position_role.role_code, account_role.role_code) AS role_code,
-              COALESCE(position_role.display_label, account_role.display_label) AS display_label
+      `SELECT account_role.role_code AS role_code,
+              account_role.display_label AS display_label
        FROM app_users u
        JOIN roles account_role ON account_role.role_code = u.role_code
-       LEFT JOIN roles position_role ON position_role.role_code = u.officer_position
        WHERE u.id = ?`,
       [actorId],
     );

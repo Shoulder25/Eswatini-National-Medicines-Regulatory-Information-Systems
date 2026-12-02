@@ -1,4 +1,4 @@
-\-- eNMRIS schema baseline for MySQL 8.0.16 or later (enforced CHECK constraints).
+-- eNMRIS schema baseline for MySQL 8.0.16 or later (enforced CHECK constraints).
 -- Table creation is safe to rerun; use numbered migrations for upgrades.
 -- Run against a fresh database. Configure the application DB account separately;
 -- it must not have UPDATE or DELETE privileges on audit_log.
@@ -21,21 +21,15 @@ CREATE TABLE IF NOT EXISTS roles (
 ) ENGINE=InnoDB;
 
 INSERT IGNORE INTO roles (role_code, display_label, is_position) VALUES
-  ('ADMIN', 'Administrator', FALSE),
-  ('ADMIN_TESTER', 'Admin Tester', FALSE),
-  ('OFFICER', 'Officer', FALSE),
-  ('HEAD_OF_IT', 'Head of IT', FALSE),
-  ('BOARD_CHAIR', 'Board Chair', TRUE),
-  ('BOARD_VICE_CHAIR', 'Board Vice Chair', TRUE),
   ('SYSTEM', 'System', FALSE),
   ('CLIENT', 'Client', FALSE),
-  ('SENIOR_REGISTRAR', 'Senior Registrar', TRUE),
-  ('PRODUCT_REGISTRATION', 'Senior Product Registration & Evaluation Officer', TRUE),
-  ('ESTABLISHMENT_LICENSING', 'Establishment Licensing & Inspection Officer', TRUE),
-  ('IMPORT_EXPORT_CONTROLLED', 'Import/Export & Controlled Substances Officer', TRUE),
-  ('PHARMACOVIGILANCE', 'Pharmacovigilance & Post-Market Surveillance Officer', TRUE),
-  ('CLINICAL_COMPLIANCE', 'Clinical Trials & Regulatory Compliance Officer', TRUE),
-  ('IT_ADMINISTRATOR', 'IT Administrator', TRUE);
+  ('SENIOR_REGISTRAR', 'Senior Registrar', FALSE),
+  ('PRODUCT_REGISTRATION', 'Senior Product Registration & Evaluation Officer', FALSE),
+  ('ESTABLISHMENT_LICENSING', 'Establishment Licensing & Inspection Officer', FALSE),
+  ('IMPORT_EXPORT_CONTROLLED', 'Import/Export & Controlled Substances Officer', FALSE),
+  ('PHARMACOVIGILANCE', 'Pharmacovigilance & Post-Market Surveillance Officer', FALSE),
+  ('CLINICAL_COMPLIANCE', 'Clinical Trials & Regulatory Compliance Officer', FALSE),
+  ('IT_ADMINISTRATOR', 'IT Administrator', FALSE);
 
 CREATE TABLE IF NOT EXISTS role_permissions (
   role_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -47,14 +41,6 @@ CREATE TABLE IF NOT EXISTS role_permissions (
 ) ENGINE=InnoDB;
 
 INSERT IGNORE INTO role_permissions (role_code, permission_code) VALUES
-  ('ADMIN', 'invite_admin'),
-  ('ADMIN', 'start_replacement'),
-  ('ADMIN_TESTER', 'invite_admin'),
-  ('BOARD_CHAIR', 'approve_admin_replacement'),
-  ('BOARD_VICE_CHAIR', 'approve_admin_replacement'),
-  ('HEAD_OF_IT', 'start_replacement'),
-  ('BOARD_CHAIR', 'approve_replacement'),
-  ('BOARD_VICE_CHAIR', 'approve_replacement'),
   ('SENIOR_REGISTRAR', 'approve_regulatory_decisions'),
   ('SENIOR_REGISTRAR', 'manage_registration'),
   ('SENIOR_REGISTRAR', 'manage_establishment_licensing'),
@@ -80,8 +66,6 @@ CREATE TABLE IF NOT EXISTS app_users (
   email VARCHAR(254) NOT NULL,
   password_hash VARCHAR(255) NOT NULL,
   role_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  officer_position VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
-  functional_role_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
   totp_secret_encrypted VARBINARY(512) NULL,
   totp_last_used_step BIGINT UNSIGNED NULL,
   mfa_enrollment_token_hash BINARY(32) NULL,
@@ -94,17 +78,26 @@ CREATE TABLE IF NOT EXISTS app_users (
     ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
     UNIQUE KEY uq_app_users_email (email),
-    UNIQUE KEY uq_app_users_officer_position (officer_position),
     UNIQUE KEY uq_app_users_mfa_enrollment_token (mfa_enrollment_token_hash),
     CONSTRAINT fk_app_users_role FOREIGN KEY (role_code)
-      REFERENCES roles (role_code) ON DELETE RESTRICT,
-    CONSTRAINT fk_app_users_officer_position FOREIGN KEY (officer_position)
-      REFERENCES roles (role_code) ON DELETE RESTRICT,
-    CONSTRAINT fk_app_users_functional_role FOREIGN KEY (functional_role_code)
-      REFERENCES roles (role_code) ON DELETE RESTRICT,
-    CONSTRAINT chk_app_users_officer_position CHECK (
-      role_code = 'OFFICER' OR officer_position IS NULL
-    )
+      REFERENCES roles (role_code) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS staff_account_setup_tokens (
+  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  token_hash BINARY(32) NOT NULL,
+  totp_secret_encrypted VARBINARY(512) NOT NULL,
+  expires_at DATETIME(3) NOT NULL,
+  used_at DATETIME(3) NULL,
+  delivery_status ENUM('NOT_SENT', 'SENT', 'FAILED') NOT NULL DEFAULT 'NOT_SENT',
+  email_sent_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_staff_setup_token_hash (token_hash),
+  KEY ix_staff_setup_user_expiry (user_id, expires_at),
+  CONSTRAINT fk_staff_setup_user FOREIGN KEY (user_id)
+    REFERENCES app_users (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS admin_bootstrap_challenges (
@@ -119,138 +112,6 @@ CREATE TABLE IF NOT EXISTS admin_bootstrap_challenges (
   PRIMARY KEY (id),
   UNIQUE KEY uq_admin_bootstrap_token_hash (token_hash),
   KEY ix_admin_bootstrap_expiry (expires_at)
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS admin_invitations (
-    id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    invited_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    replaces_admin_user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    invitee_name VARCHAR(160) NOT NULL,
-    invitee_email VARCHAR(254) NOT NULL,
-    status ENUM(
-      'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'SETUP_COMPLETE', 'COMPLETED', 'EXPIRED'
-    ) NOT NULL DEFAULT 'PENDING_APPROVAL',
-    approval_expires_at DATETIME(3) NOT NULL,
-    decided_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    decision_officer_position VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    decision_reason TEXT NULL,
-    decided_at DATETIME(3) NULL,
-    setup_token_hash BINARY(32) NULL,
-    setup_token_expires_at DATETIME(3) NULL,
-    setup_token_used_at DATETIME(3) NULL,
-    setup_totp_secret_encrypted VARBINARY(512) NULL,
-    delivery_status ENUM('NOT_SENT', 'SENT', 'FAILED') NOT NULL DEFAULT 'NOT_SENT',
-    email_sent_at DATETIME(3) NULL,
-    setup_completed_at DATETIME(3) NULL,
-    created_user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    test_sign_in_at DATETIME(3) NULL,
-    replaced_admin_deactivated_at DATETIME(3) NULL,
-    open_invitee_email VARCHAR(254) GENERATED ALWAYS AS (
-      CASE
-        WHEN status IN ('PENDING_APPROVAL', 'APPROVED') THEN invitee_email
-        ELSE NULL
-      END
-    ) STORED,
-    open_replaced_admin_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin GENERATED ALWAYS AS (
-      CASE
-        WHEN status IN ('PENDING_APPROVAL', 'APPROVED', 'SETUP_COMPLETE')
-          THEN replaces_admin_user_id
-        ELSE NULL
-      END
-    ) STORED,
-    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-    PRIMARY KEY (id),
-    UNIQUE KEY uq_admin_invitations_token_hash (setup_token_hash),
-    UNIQUE KEY uq_admin_invitations_created_user (created_user_id),
-    UNIQUE KEY uq_admin_invitations_open_email (open_invitee_email),
-    UNIQUE KEY uq_admin_invitations_open_replaced_admin (open_replaced_admin_id),
-    KEY ix_admin_invitations_status_expiry (status, approval_expires_at),
-    CONSTRAINT fk_admin_invitations_inviter FOREIGN KEY (invited_by)
-      REFERENCES app_users (id) ON DELETE RESTRICT,
-    CONSTRAINT fk_admin_invitations_replaced_admin FOREIGN KEY (replaces_admin_user_id)
-      REFERENCES app_users (id) ON DELETE RESTRICT,
-    CONSTRAINT fk_admin_invitations_decider FOREIGN KEY (decided_by)
-      REFERENCES app_users (id) ON DELETE RESTRICT,
-    CONSTRAINT fk_admin_invitations_decider_position FOREIGN KEY (decision_officer_position)
-      REFERENCES roles (role_code) ON DELETE RESTRICT,
-    CONSTRAINT fk_admin_invitations_created_user FOREIGN KEY (created_user_id)
-      REFERENCES app_users (id) ON DELETE RESTRICT,
-    CONSTRAINT chk_admin_invitations_expiry CHECK (approval_expires_at > created_at)
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS officer_replacement_requests (
-  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  request_type ENUM('HEAD_OF_IT', 'EMERGENCY_BOOTSTRAP') NOT NULL,
-  requested_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
-  outgoing_officer_user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  outgoing_position VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  continuing_officer_user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
-  incoming_name VARCHAR(160) NOT NULL,
-  incoming_email VARCHAR(254) NOT NULL,
-  status ENUM(
-    'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'SETUP_COMPLETE',
-    'EMERGENCY_SETUP', 'COMPLETED', 'EXPIRED'
-  ) NOT NULL,
-  approval_expires_at DATETIME(3) NULL,
-  decided_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
-  decision_officer_position VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
-  decision_reason TEXT NULL,
-  decided_at DATETIME(3) NULL,
-  setup_token_hash BINARY(32) NULL,
-  setup_token_expires_at DATETIME(3) NULL,
-  setup_token_used_at DATETIME(3) NULL,
-  setup_totp_secret_encrypted VARBINARY(512) NULL,
-  delivery_status ENUM('NOT_SENT', 'SENT', 'FAILED') NOT NULL DEFAULT 'NOT_SENT',
-  email_sent_at DATETIME(3) NULL,
-  setup_completed_at DATETIME(3) NULL,
-  created_user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
-  test_sign_in_at DATETIME(3) NULL,
-  outgoing_deactivated_at DATETIME(3) NULL,
-  open_position VARCHAR(64) GENERATED ALWAYS AS (
-    CASE
-      WHEN status IN ('PENDING_APPROVAL', 'APPROVED', 'SETUP_COMPLETE', 'EMERGENCY_SETUP')
-        THEN outgoing_position
-      ELSE NULL
-    END
-  ) STORED,
-  open_incoming_email VARCHAR(254) GENERATED ALWAYS AS (
-    CASE
-      WHEN status IN ('PENDING_APPROVAL', 'APPROVED', 'SETUP_COMPLETE', 'EMERGENCY_SETUP')
-        THEN incoming_email
-      ELSE NULL
-    END
-  ) STORED,
-  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (id),
-  UNIQUE KEY uq_officer_replacements_token_hash (setup_token_hash),
-  UNIQUE KEY uq_officer_replacements_created_user (created_user_id),
-  UNIQUE KEY uq_officer_replacements_open_position (open_position),
-  UNIQUE KEY uq_officer_replacements_open_email (open_incoming_email),
-  KEY ix_officer_replacements_status_expiry (status, approval_expires_at),
-  CONSTRAINT fk_officer_replacements_requester FOREIGN KEY (requested_by)
-    REFERENCES app_users (id) ON DELETE RESTRICT,
-  CONSTRAINT fk_officer_replacements_outgoing FOREIGN KEY (outgoing_officer_user_id)
-    REFERENCES app_users (id) ON DELETE RESTRICT,
-  CONSTRAINT fk_officer_replacements_continuing FOREIGN KEY (continuing_officer_user_id)
-    REFERENCES app_users (id) ON DELETE RESTRICT,
-  CONSTRAINT fk_officer_replacements_decider FOREIGN KEY (decided_by)
-    REFERENCES app_users (id) ON DELETE RESTRICT,
-  CONSTRAINT fk_officer_replacements_outgoing_position FOREIGN KEY (outgoing_position)
-    REFERENCES roles (role_code) ON DELETE RESTRICT,
-  CONSTRAINT fk_officer_replacements_decision_position FOREIGN KEY (decision_officer_position)
-    REFERENCES roles (role_code) ON DELETE RESTRICT,
-  CONSTRAINT fk_officer_replacements_incoming FOREIGN KEY (created_user_id)
-    REFERENCES app_users (id) ON DELETE RESTRICT,
-  CONSTRAINT chk_officer_replacements_authorization CHECK (
-    (request_type = 'HEAD_OF_IT' AND requested_by IS NOT NULL
-      AND continuing_officer_user_id IS NOT NULL AND approval_expires_at IS NOT NULL)
-    OR
-    (request_type = 'EMERGENCY_BOOTSTRAP' AND requested_by IS NULL
-      AND continuing_officer_user_id IS NULL AND approval_expires_at IS NULL)
-  ),
-  CONSTRAINT chk_officer_replacements_expiry CHECK (
-    request_type <> 'HEAD_OF_IT' OR approval_expires_at > created_at
-  )
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS app_user_permissions (
@@ -295,37 +156,6 @@ CREATE TABLE IF NOT EXISTS user_recovery_codes (
   KEY ix_user_recovery_codes_user_active (user_id, used_at),
   CONSTRAINT fk_user_recovery_codes_user FOREIGN KEY (user_id)
     REFERENCES app_users (id) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS account_recovery_requests (
-  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  target_user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  requested_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  status ENUM('PENDING_APPROVAL', 'APPROVED', 'COMPLETED', 'EXPIRED', 'REJECTED') NOT NULL DEFAULT 'PENDING_APPROVAL',
-  reason VARCHAR(1000) NOT NULL,
-  setup_token_hash BINARY(32) NULL,
-  setup_token_expires_at DATETIME(3) NULL,
-  setup_totp_secret_encrypted VARBINARY(512) NULL,
-  completed_at DATETIME(3) NULL,
-  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (id),
-  UNIQUE KEY uq_account_recovery_setup_token (setup_token_hash),
-  KEY ix_account_recovery_status (status, created_at),
-  CONSTRAINT fk_account_recovery_target FOREIGN KEY (target_user_id)
-    REFERENCES app_users (id) ON DELETE RESTRICT,
-  CONSTRAINT fk_account_recovery_requester FOREIGN KEY (requested_by)
-    REFERENCES app_users (id) ON DELETE RESTRICT
-) ENGINE=InnoDB;
-
-CREATE TABLE IF NOT EXISTS account_recovery_approvals (
-  request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  approver_user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  approved_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (request_id, approver_user_id),
-  CONSTRAINT fk_account_recovery_approval_request FOREIGN KEY (request_id)
-    REFERENCES account_recovery_requests (id) ON DELETE CASCADE,
-  CONSTRAINT fk_account_recovery_approval_user FOREIGN KEY (approver_user_id)
-    REFERENCES app_users (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS auth_login_attempts (

@@ -3,11 +3,7 @@ const express = require('express');
 const { getUtcConnection } = require('../config/connection');
 const { createSessionMiddleware } = require('../middleware/session');
 const { originIsAllowed } = require('../middleware/csrf');
-const {
-  BOARD_POSITION_CODES,
-  REPLACEMENT_REQUEST_TYPES,
-  ROLE_CODES,
-} = require('../config/roles');
+const { ROLE_CODES } = require('../config/roles');
 const { writeAudit } = require('../services/audit');
 const { validateEmailAddress } = require('../services/email-domain');
 const { getEffectivePermissions } = require('../services/permissions');
@@ -49,122 +45,6 @@ function sessionCookie(token, secure) {
 
 function validBootstrapToken(token) {
   return typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token);
-}
-
-async function completeOfficerReplacement(connection, user, requestId) {
-  const [officerReplacements] = await connection.execute(
-    `SELECT id, request_type, outgoing_officer_user_id, outgoing_position,
-            continuing_officer_user_id
-     FROM officer_replacement_requests
-     WHERE created_user_id = ? AND status IN ('SETUP_COMPLETE', 'EMERGENCY_SETUP')
-       AND test_sign_in_at IS NULL
-     FOR UPDATE`,
-    [user.id],
-  );
-  const replacement = officerReplacements[0];
-  if (!replacement) return;
-
-  const [activeOfficers] = await connection.execute(
-    `SELECT id, officer_position FROM app_users
-     WHERE role_code = ? AND active = TRUE
-     FOR UPDATE`,
-    [ROLE_CODES.OFFICER],
-  );
-  const outgoing = activeOfficers.find(
-    (officer) => officer.id === replacement.outgoing_officer_user_id,
-  );
-  const incoming = activeOfficers.find((officer) => officer.id === user.id);
-  const continuing = replacement.continuing_officer_user_id
-    ? activeOfficers.find(
-      (officer) => officer.id === replacement.continuing_officer_user_id,
-    )
-    : null;
-  if (
-    !outgoing ||
-    outgoing.officer_position !== replacement.outgoing_position ||
-    !incoming ||
-    incoming.officer_position !== null ||
-    (replacement.request_type === REPLACEMENT_REQUEST_TYPES.HEAD_OF_IT &&
-      (!continuing || continuing.id === outgoing.id || continuing.id === incoming.id ||
-        continuing.officer_position === replacement.outgoing_position)) ||
-    activeOfficers.filter((officer) => officer.id !== outgoing.id).length < 1
-  ) {
-    throw new Error('Officer replacement cannot complete without preserving an active Officer');
-  }
-
-  const [deactivated] = await connection.execute(
-    `UPDATE app_users
-     SET active = FALSE, officer_position = NULL
-     WHERE id = ? AND role_code = ? AND active = TRUE AND officer_position = ?`,
-    [outgoing.id, ROLE_CODES.OFFICER, replacement.outgoing_position],
-  );
-  if (deactivated.affectedRows !== 1) {
-    throw new Error('Outgoing Officer was not active at the expected position');
-  }
-  await connection.execute(
-    `UPDATE app_sessions SET revoked_at = UTC_TIMESTAMP(3)
-     WHERE user_id = ? AND revoked_at IS NULL`,
-    [outgoing.id],
-  );
-  const [positionAssigned] = await connection.execute(
-    `UPDATE app_users
-     SET officer_position = ?
-     WHERE id = ? AND role_code = ? AND active = TRUE AND officer_position IS NULL`,
-    [replacement.outgoing_position, incoming.id, ROLE_CODES.OFFICER],
-  );
-  if (positionAssigned.affectedRows !== 1) {
-    throw new Error('Incoming Officer could not be assigned the vacated position');
-  }
-  const [positionRoles] = await connection.execute(
-    'SELECT display_label FROM roles WHERE role_code = ?',
-    [replacement.outgoing_position],
-  );
-  await connection.execute(
-    `UPDATE officer_replacement_requests
-     SET status = 'COMPLETED', test_sign_in_at = UTC_TIMESTAMP(3),
-         outgoing_deactivated_at = UTC_TIMESTAMP(3)
-     WHERE id = ?`,
-    [replacement.id],
-  );
-  await writeAudit(connection, {
-    actorId: user.id,
-    action: 'OFFICER_REPLACEMENT_OUTGOING_DEACTIVATED',
-    entityName: 'app_users',
-    recordId: outgoing.id,
-    beforeValue: {
-      roleCode: ROLE_CODES.OFFICER,
-      officerPosition: replacement.outgoing_position,
-      active: true,
-    },
-    afterValue: {
-      roleCode: ROLE_CODES.OFFICER,
-      officerPosition: null,
-      active: false,
-      replacementOfficerId: user.id,
-      actorRoleCode: user.role_code,
-    },
-    reason: 'Incoming Officer completed authenticator enrollment and successful test sign-in',
-    requestId,
-  });
-  await writeAudit(connection, {
-    actorId: user.id,
-    action: replacement.request_type === REPLACEMENT_REQUEST_TYPES.EMERGENCY_BOOTSTRAP
-      ? 'OFFICER_REPLACEMENT_EMERGENCY_COMPLETED'
-      : 'OFFICER_REPLACEMENT_COMPLETED',
-    entityName: 'officer_replacement_requests',
-    recordId: replacement.id,
-    afterValue: {
-      incomingOfficerId: user.id,
-      outgoingOfficerId: outgoing.id,
-      outgoingPosition: replacement.outgoing_position,
-      continuingOfficerId: continuing?.id || null,
-      actorRoleCode: user.role_code,
-      emergency: replacement.request_type === REPLACEMENT_REQUEST_TYPES.EMERGENCY_BOOTSTRAP,
-    },
-    requestId,
-  });
-  user.officer_position = replacement.outgoing_position;
-  user.officer_position_label = positionRoles[0]?.display_label;
 }
 
 function createAuthRouter({ database }) {
@@ -247,14 +127,10 @@ function createAuthRouter({ database }) {
       const [users] = await connection.execute(
         `SELECT u.id, u.name, u.email, u.password_hash,
                 u.role_code AS role, u.role_code,
-                account_role.display_label AS role_label, u.officer_position, u.functional_role_code,
-                position_role.display_label AS officer_position_label,
-                functional_role.display_label AS functional_role_label,
+                account_role.display_label AS role_label,
                 u.totp_secret_encrypted, u.totp_last_used_step, u.mfa_enabled
          FROM app_users u
          JOIN roles account_role ON account_role.role_code = u.role_code
-         LEFT JOIN roles position_role ON position_role.role_code = u.officer_position
-         LEFT JOIN roles functional_role ON functional_role.role_code = u.functional_role_code
          WHERE u.email = ? AND u.active = TRUE LIMIT 1 FOR UPDATE`,
         [email.trim()],
       );
@@ -267,33 +143,8 @@ function createAuthRouter({ database }) {
         ? await getEffectivePermissions(connection, {
           userId: user.id,
           roleCode: user.role_code,
-          positionCode: user.officer_position,
-          functionalRoleCode: user.functional_role_code,
         })
         : [];
-      if (user && user.role === ROLE_CODES.ADMIN_TESTER && production && passwordMatches) {
-        await connection.execute(
-          `UPDATE app_users SET active = FALSE WHERE id = ? AND role_code = ?`,
-          [user.id, ROLE_CODES.ADMIN_TESTER],
-        );
-        await connection.execute(
-          `UPDATE app_sessions SET revoked_at = UTC_TIMESTAMP(3)
-           WHERE user_id = ? AND revoked_at IS NULL`,
-          [user.id],
-        );
-        await writeAudit(connection, {
-          actorType: 'SYSTEM',
-          action: 'ADMIN_TESTER_DEACTIVATED',
-          entityName: 'app_users',
-          recordId: user.id,
-          beforeValue: { roleCode: ROLE_CODES.ADMIN_TESTER, active: true },
-          afterValue: { roleCode: ROLE_CODES.ADMIN_TESTER, active: false },
-          reason: 'Production login safeguard',
-          requestId: req.requestId,
-        });
-        await connection.commit();
-        return errorResponse(res, req, 403, 'ACCOUNT_DISABLED', 'This temporary account is disabled in production');
-      }
 
       if (
         user &&
@@ -329,7 +180,6 @@ function createAuthRouter({ database }) {
           recordId: user.id,
           afterValue: {
             actorRoleCode: user.role_code,
-            officerPosition: user.officer_position,
             expiresInMinutes: MFA_ENROLLMENT_TIMEOUT_MINUTES,
           },
           requestId: req.requestId,
@@ -349,10 +199,6 @@ function createAuthRouter({ database }) {
               role: user.role,
               roleCode: user.role_code,
               roleLabel: user.role_label,
-              officerPosition: user.officer_position,
-              officerPositionLabel: user.officer_position_label,
-              functionalRoleCode: user.functional_role_code,
-              functionalRoleLabel: user.functional_role_label,
             },
           },
         });
@@ -363,7 +209,8 @@ function createAuthRouter({ database }) {
         passwordMatches &&
         user.mfa_enabled &&
         user.totp_secret_encrypted &&
-        suppliedTotpCode === ''
+        suppliedTotpCode === '' &&
+        suppliedRecoveryCode === ''
       ) {
         await connection.commit();
         return res.status(200).json({ data: { mfaRequired: true } });
@@ -440,40 +287,6 @@ function createAuthRouter({ database }) {
          WHERE bucket_hash = ?`,
         [bucketHash],
       );
-      const [replacementInvitations] = await connection.execute(
-        `SELECT id, replaces_admin_user_id FROM admin_invitations
-         WHERE created_user_id = ? AND status = 'SETUP_COMPLETE'
-           AND test_sign_in_at IS NULL
-         FOR UPDATE`,
-        [user.id],
-      );
-      const replacement = replacementInvitations[0];
-      if (replacement) {
-        await connection.execute(
-          `UPDATE admin_invitations
-           SET status = 'COMPLETED', test_sign_in_at = UTC_TIMESTAMP(3)
-           WHERE id = ?`,
-          [replacement.id],
-        );
-        await writeAudit(connection, {
-          actorId: user.id,
-          action: 'ADMIN_REPLACEMENT_TEST_SIGN_IN',
-          entityName: 'admin_invitations',
-          recordId: replacement.id,
-          afterValue: {
-            replacementAdminId: user.id,
-            actorRoleCode: user.role_code,
-            officerPosition: user.officer_position,
-            replacedAdminDeactivated: false,
-            previousAdminPreserved: true,
-          },
-          reason: 'Previous Admin remains active until manually converted or deactivated',
-          requestId: req.requestId,
-        });
-      }
-
-      await completeOfficerReplacement(connection, user, req.requestId);
-
       await writeAudit(connection, {
         actorId: user.id,
         action: 'LOGIN_SUCCEEDED',
@@ -502,10 +315,6 @@ function createAuthRouter({ database }) {
             role: user.role,
             roleCode: user.role_code,
             roleLabel: user.role_label,
-            officerPosition: user.officer_position,
-            officerPositionLabel: user.officer_position_label,
-            functionalRoleCode: user.functional_role_code,
-            functionalRoleLabel: user.functional_role_label,
             permissions,
           },
           idleTimeoutMinutes: IDLE_TIMEOUT_MINUTES,
@@ -545,7 +354,7 @@ function createAuthRouter({ database }) {
       decodeKey(process.env.AUTH_ENCRYPTION_KEY, 'AUTH_ENCRYPTION_KEY');
       decodeKey(process.env.AUTH_RATE_LIMIT_KEY, 'AUTH_RATE_LIMIT_KEY');
     } catch (error) {
-      console.error('Admin bootstrap configuration error:', error.message);
+      console.error('IT Administrator bootstrap configuration error:', error.message);
       return errorResponse(res, req, 503, 'AUTH_UNAVAILABLE', 'Authentication is not configured');
     }
 
@@ -561,14 +370,14 @@ function createAuthRouter({ database }) {
       );
       lockAcquired = Number(lockRows[0].acquired) === 1;
       if (!lockAcquired) {
-        return errorResponse(res, req, 503, 'BOOTSTRAP_BUSY', 'Administrator setup is busy; try again');
+        return errorResponse(res, req, 503, 'BOOTSTRAP_BUSY', 'IT Administrator setup is busy; try again');
       }
 
       await connection.beginTransaction();
       const [users] = await connection.execute('SELECT COUNT(*) AS count FROM app_users');
       if (Number(users[0].count) !== 0) {
         await connection.rollback();
-        return errorResponse(res, req, 409, 'BOOTSTRAP_NOT_AVAILABLE', 'Administrator setup is available only on a fresh database');
+        return errorResponse(res, req, 409, 'BOOTSTRAP_NOT_AVAILABLE', 'IT Administrator setup is available only on a fresh database');
       }
 
       await connection.execute(
@@ -624,14 +433,14 @@ function createAuthRouter({ database }) {
       );
       lockAcquired = Number(lockRows[0].acquired) === 1;
       if (!lockAcquired) {
-        return errorResponse(res, req, 503, 'BOOTSTRAP_BUSY', 'Administrator setup is busy; try again');
+        return errorResponse(res, req, 503, 'BOOTSTRAP_BUSY', 'IT Administrator setup is busy; try again');
       }
 
       await connection.beginTransaction();
       const [users] = await connection.execute('SELECT COUNT(*) AS count FROM app_users');
       if (Number(users[0].count) !== 0) {
         await connection.rollback();
-        return errorResponse(res, req, 409, 'BOOTSTRAP_NOT_AVAILABLE', 'Administrator setup is available only on a fresh database');
+        return errorResponse(res, req, 409, 'BOOTSTRAP_NOT_AVAILABLE', 'IT Administrator setup is available only on a fresh database');
       }
 
       const [challenges] = await connection.execute(
@@ -643,7 +452,7 @@ function createAuthRouter({ database }) {
       const challenge = challenges[0];
       if (!challenge) {
         await connection.rollback();
-        return errorResponse(res, req, 400, 'INVALID_BOOTSTRAP', 'The administrator setup has expired or is invalid');
+        return errorResponse(res, req, 400, 'INVALID_BOOTSTRAP', 'The IT Administrator setup has expired or is invalid');
       }
 
       const secret = decryptTotpSecret(challenge.totp_secret_encrypted, process.env.AUTH_ENCRYPTION_KEY);
@@ -656,15 +465,15 @@ function createAuthRouter({ database }) {
       const userId = crypto.randomUUID();
       await connection.execute(
         `INSERT INTO app_users
-           (id, name, email, password_hash, role_code, officer_position,
+           (id, name, email, password_hash, role_code,
             totp_secret_encrypted, totp_last_used_step, mfa_enabled, active)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, TRUE, TRUE)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, TRUE, TRUE)`,
         [
           userId,
           challenge.name,
           challenge.email,
           challenge.password_hash,
-          ROLE_CODES.ADMIN,
+          ROLE_CODES.IT_ADMINISTRATOR,
           challenge.totp_secret_encrypted,
           codeStep,
         ],
@@ -680,15 +489,15 @@ function createAuthRouter({ database }) {
         [challenge.id],
       );
       await writeAudit(connection, {
-        action: 'ADMIN_BOOTSTRAPPED',
+        action: 'IT_ADMINISTRATOR_BOOTSTRAPPED',
         entityName: 'app_users',
         recordId: userId,
-        afterValue: { email: challenge.email, roleCode: ROLE_CODES.ADMIN, mfaEnabled: true },
-        reason: 'Fresh-install administrator setup',
+        afterValue: { email: challenge.email, roleCode: ROLE_CODES.IT_ADMINISTRATOR, mfaEnabled: true },
+        reason: 'Fresh-install IT Administrator setup',
         requestId: req.requestId,
       });
       await connection.commit();
-      return res.status(201).json({ data: { message: 'Administrator account created', recoveryCodes } });
+      return res.status(201).json({ data: { message: 'IT Administrator account created', recoveryCodes } });
     } catch (error) {
       if (connection) await connection.rollback().catch(() => {});
       return next(error);
@@ -725,14 +534,10 @@ function createAuthRouter({ database }) {
       await connection.beginTransaction();
       const [users] = await connection.execute(
         `SELECT u.id, u.name, u.email, u.role_code AS role, u.role_code,
-                account_role.display_label AS role_label, u.officer_position, u.functional_role_code,
-                position_role.display_label AS officer_position_label,
-                functional_role.display_label AS functional_role_label, u.mfa_enabled,
+                account_role.display_label AS role_label, u.mfa_enabled,
                 u.mfa_enrollment_secret_encrypted
          FROM app_users u
          JOIN roles account_role ON account_role.role_code = u.role_code
-         LEFT JOIN roles position_role ON position_role.role_code = u.officer_position
-         LEFT JOIN roles functional_role ON functional_role.role_code = u.functional_role_code
          WHERE u.mfa_enrollment_token_hash = ?
            AND u.mfa_enrollment_expires_at > UTC_TIMESTAMP(3)
            AND u.active = TRUE AND u.mfa_enabled = FALSE
@@ -744,8 +549,6 @@ function createAuthRouter({ database }) {
         ? await getEffectivePermissions(connection, {
           userId: user.id,
           roleCode: user.role_code,
-          positionCode: user.officer_position,
-          functionalRoleCode: user.functional_role_code,
         })
         : [];
       if (!user || permissions.length === 0) {
@@ -833,7 +636,6 @@ function createAuthRouter({ database }) {
          VALUES ${recoveryCodes.map(() => '(?, ?, ?)').join(', ')}`,
         recoveryCodes.flatMap((code) => [crypto.randomUUID(), user.id, hashSessionToken(code)]),
       );
-      await completeOfficerReplacement(connection, user, req.requestId);
       const sessionToken = crypto.randomBytes(32).toString('base64url');
       const sessionId = crypto.randomUUID();
       await connection.execute(
@@ -853,7 +655,6 @@ function createAuthRouter({ database }) {
         recordId: user.id,
         afterValue: {
           actorRoleCode: user.role_code,
-          officerPosition: user.officer_position,
           mfaEnabled: true,
         },
         requestId: req.requestId,
@@ -878,8 +679,6 @@ function createAuthRouter({ database }) {
             role: user.role,
             roleCode: user.role_code,
             roleLabel: user.role_label,
-            officerPosition: user.officer_position,
-            officerPositionLabel: user.officer_position_label,
             permissions,
           },
           idleTimeoutMinutes: IDLE_TIMEOUT_MINUTES,

@@ -6,10 +6,10 @@ test('audit records the actor role code and current display-label snapshot', asy
   let inserted;
   const connection = {
     async execute(sql, values) {
-      if (sql.includes('COALESCE(position_role.role_code')) {
+      if (sql.includes('account_role.role_code AS role_code')) {
         return [[{
-          role_code: 'BOARD_CHAIR',
-          display_label: 'Chair - current label',
+          role_code: 'IT_ADMINISTRATOR',
+          display_label: 'IT Administrator',
         }], []];
       }
       if (sql.includes('INSERT INTO audit_log')) {
@@ -26,6 +26,6 @@ test('audit records the actor role code and current display-label snapshot', asy
     entityName: 'app_users',
   });
 
-  assert.equal(inserted[3], 'BOARD_CHAIR');
-  assert.equal(inserted[4], 'Chair - current label');
+  assert.equal(inserted[3], 'IT_ADMINISTRATOR');
+  assert.equal(inserted[4], 'IT Administrator');
 });

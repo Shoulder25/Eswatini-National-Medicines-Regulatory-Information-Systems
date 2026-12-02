@@ -2,9 +2,7 @@ const express = require('express');
 const { createHealthRouter } = require('./routes/health');
 const { createAuthRouter } = require('./routes/auth');
 const { randomUUID } = require('node:crypto');
-const { createAdminInvitationRouter } = require('./routes/admin-invitations');
-const { createOfficerReplacementRouter } = require('./routes/officer-replacements');
-const { createAccountRecoveryRouter } = require('./routes/account-recovery');
+const { createStaffAccountsRouter } = require('./routes/staff-accounts');
 const { createMedicineRegistrationRouter } = require('./routes/medicine-registrations');
 const { createEstablishmentLicensingRouter } = require('./routes/establishment-licensing');
 const { createImportExportControlledRouter } = require('./routes/import-export-controlled');
@@ -56,7 +54,7 @@ function createApp({ database }) {
       }),
     );
     app.use(
-      '/api/v1/admin-invitations',
+      '/api/v1/staff-accounts',
       (req, res, next) => {
         if (process.env.NODE_ENV === 'production' && !req.secure) {
           return res.status(400).json({
@@ -66,39 +64,7 @@ function createApp({ database }) {
         }
         return next();
       },
-      createAdminInvitationRouter({
-        database,
-        authenticate: createSessionMiddleware(database),
-      }),
-    );
-    app.use(
-      '/api/v1/account-recovery',
-      (req, res, next) => {
-        if (process.env.NODE_ENV === 'production' && !req.secure) {
-          return res.status(400).json({
-            error: { code: 'HTTPS_REQUIRED', message: 'HTTPS is required' },
-            requestId: req.requestId,
-          });
-        }
-        return next();
-      },
-      createAccountRecoveryRouter({
-        database,
-        authenticate: createSessionMiddleware(database),
-      }),
-    );
-    app.use(
-      '/api/v1/officer-replacements',
-      (req, res, next) => {
-        if (process.env.NODE_ENV === 'production' && !req.secure) {
-          return res.status(400).json({
-            error: { code: 'HTTPS_REQUIRED', message: 'HTTPS is required' },
-            requestId: req.requestId,
-          });
-        }
-        return next();
-      },
-      createOfficerReplacementRouter({
+      createStaffAccountsRouter({
         database,
         authenticate: createSessionMiddleware(database),
       }),
@@ -242,10 +208,10 @@ function createApp({ database }) {
     const schemaMessage = String(error.sqlMessage || '');
     const migrationRequired = (
       error.code === 'ER_NO_SUCH_TABLE' &&
-      /admin_bootstrap_challenges|admin_invitations|officer_replacement_requests|user_recovery_codes|account_recovery_requests|account_recovery_approvals|registration_applications|registration_evaluations|establishment_applications|establishment_inspections|controlled_substance_permits|controlled_substance_quota_usage|pharmacovigilance_reports|batches|recalls|recall_batches|auth_login_attempts|role_permissions|\broles\b/i.test(schemaMessage)
+      /admin_bootstrap_challenges|staff_account_setup_tokens|user_recovery_codes|registration_applications|registration_evaluations|establishment_applications|establishment_inspections|controlled_substance_permits|controlled_substance_quota_usage|pharmacovigilance_reports|batches|recalls|recall_batches|auth_login_attempts|role_permissions|\broles\b/i.test(schemaMessage)
     ) || (
       error.code === 'ER_BAD_FIELD_ERROR' &&
-      /role_code|actor_role_code|actor_role_label|officer_position|totp_last_used_step|mfa_enrollment_token_hash|mfa_enrollment_expires_at|mfa_enrollment_secret_encrypted|setup_totp_secret_encrypted|registration_applications|registration_evaluations/i.test(schemaMessage)
+      /role_code|actor_role_code|actor_role_label|totp_last_used_step|mfa_enrollment_token_hash|mfa_enrollment_expires_at|mfa_enrollment_secret_encrypted|registration_applications|registration_evaluations/i.test(schemaMessage)
     );
     if (migrationRequired) {
       return res.status(503).json({

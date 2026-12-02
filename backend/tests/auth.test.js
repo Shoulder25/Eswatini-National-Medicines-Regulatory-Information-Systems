@@ -5,7 +5,6 @@ const test = require('node:test');
 const OTPAuth = require('otpauth');
 const { createApp } = require('../src/app');
 const {
-  requireBoardOfficer,
   requirePermission,
   requireRole,
 } = require('../src/middleware/authorization');
@@ -46,7 +45,7 @@ test('authenticator secrets are encrypted and time-based codes validate', () => 
   assert.throws(() => decryptTotpSecret(encrypted, crypto.randomBytes(32).toString('base64')));
 });
 
-test('replacement Admin test sign-in creates a session without deactivating the previous Admin', async () => {
+test('IT Administrator sign-in creates a session using its direct functional role', async () => {
   const passwordHash = await hashPassword('a-long-example-passphrase');
   const secret = new OTPAuth.Secret({ size: 20 });
   const totp = new OTPAuth.TOTP({
@@ -62,9 +61,9 @@ test('replacement Admin test sign-in creates a session without deactivating the 
     name: 'Test Admin',
     email: 'admin@example.test',
     password_hash: passwordHash,
-    role: 'ADMIN',
-    role_code: 'ADMIN',
-    role_label: 'Administrator',
+    role: 'IT_ADMINISTRATOR',
+    role_code: 'IT_ADMINISTRATOR',
+    role_label: 'IT Administrator',
     totp_secret_encrypted: encryptTotpSecret(secret.base32, encryptionKey),
     mfa_enabled: 1,
   };
@@ -86,17 +85,8 @@ test('replacement Admin test sign-in creates a session without deactivating the 
       if (sql.includes('FROM app_users u')) {
         return [[user], []];
       }
-      if (sql.includes('COALESCE(position_role.role_code')) {
-        return [[{ role_code: user.role_code, display_label: user.role_label }], []];
-      }
       if (sql.includes('permission_code FROM role_permissions')) {
-        return [[{ permission_code: 'PRODUCT_READ' }], []];
-      }
-      if (sql.includes('FROM admin_invitations')) {
-        return [[{
-          id: '36a5f4b4-034d-4c79-8cf4-8e196613eb3a',
-          replaces_admin_user_id: 'a0c2214e-2c2f-4f69-985a-f888ab9042c9',
-        }], []];
+        return [[{ permission_code: 'manage_system' }], []];
       }
       if (sql.includes('INSERT INTO app_sessions')) {
         return [{ affectedRows: 1 }, []];
@@ -135,14 +125,13 @@ test('replacement Admin test sign-in creates a session without deactivating the 
 
     assert.equal(response.status, 200);
     assert.equal(body.data.user.id, user.id);
-    assert.equal(body.data.user.role, 'ADMIN');
-    assert.deepEqual(body.data.user.permissions, ['PRODUCT_READ']);
+    assert.equal(body.data.user.role, 'IT_ADMINISTRATOR');
+    assert.deepEqual(body.data.user.permissions, ['manage_system']);
     assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
     assert.equal(utcTimezoneSet, true);
     assert.ok(statements.some((sql) => sql.includes('INSERT INTO app_sessions')));
     assert.ok(statements.some((sql) => sql.includes('INSERT INTO audit_log')));
-    assert.ok(statements.some((sql) => sql.includes("SET status = 'COMPLETED'")));
-    assert.equal(statements.some((sql) => sql.includes('UPDATE app_users SET active = FALSE')), false);
+    assert.equal(statements.some((sql) => sql.includes('admin_invitations')), false);
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -156,18 +145,16 @@ test('replacement Admin test sign-in creates a session without deactivating the 
   }
 });
 
-test('Board Officer password sign-in returns an in-memory MFA enrollment challenge', async () => {
+test('staff password sign-in returns an in-memory MFA enrollment challenge', async () => {
   const passwordHash = await hashPassword('a-long-example-passphrase');
   const user = {
     id: '2c1f37f4-0933-4f4e-b3ba-b1eb187c54f6',
-    name: 'Board Chair',
-    email: 'chair@example.test',
+    name: 'Senior Registrar',
+    email: 'registrar@example.test',
     password_hash: passwordHash,
-    role: 'OFFICER',
-    role_code: 'OFFICER',
-    role_label: 'Officer',
-    officer_position: 'BOARD_CHAIR',
-    officer_position_label: 'Board Chair',
+    role: 'SENIOR_REGISTRAR',
+    role_code: 'SENIOR_REGISTRAR',
+    role_label: 'Senior Registrar',
     totp_secret_encrypted: null,
     totp_last_used_step: null,
     mfa_enabled: 0,
@@ -186,10 +173,7 @@ test('Board Officer password sign-in returns an in-memory MFA enrollment challen
       }
       if (sql.includes('FROM app_users u')) return [[user], []];
       if (sql.includes('permission_code FROM role_permissions')) {
-        return [[{ permission_code: 'approve_replacement' }], []];
-      }
-      if (sql.includes('COALESCE(position_role.role_code')) {
-        return [[{ role_code: user.officer_position || user.role_code, display_label: user.officer_position_label || user.role_label }], []];
+        return [[{ permission_code: 'manage_registration' }], []];
       }
       return [{ affectedRows: 1 }, []];
     },
@@ -225,7 +209,7 @@ test('Board Officer password sign-in returns an in-memory MFA enrollment challen
     assert.match(body.data.enrollmentToken, /^[A-Za-z0-9_-]{43}$/);
     const enrollmentUri = new URL(body.data.otpauthUri);
     assert.equal(enrollmentUri.protocol, 'otpauth:');
-    assert.equal(decodeURIComponent(enrollmentUri.pathname.slice(1)), 'eNMRIS:Board Chair');
+    assert.equal(decodeURIComponent(enrollmentUri.pathname.slice(1)), 'eNMRIS:Senior Registrar');
     assert.equal(decodeURIComponent(enrollmentUri.pathname.slice(1)).includes(user.email), false);
     assert.equal(enrollmentUri.searchParams.get('secret'), body.data.totpSecret);
     assert.equal(enrollmentUri.searchParams.get('issuer'), 'eNMRIS');
@@ -249,17 +233,16 @@ test('Board Officer password sign-in returns an in-memory MFA enrollment challen
   }
 });
 
-test('Head of IT password sign-in requires first-time authenticator enrollment', async () => {
+test('Product Registration password sign-in requires first-time authenticator enrollment', async () => {
   const passwordHash = await hashPassword('a-long-example-passphrase');
   const user = {
     id: '36a5f4b4-034d-4c79-8cf4-8e196613eb3a',
-    name: 'Head of IT',
-    email: 'head@example.test',
+    name: 'Product Registration Officer',
+    email: 'product@example.test',
     password_hash: passwordHash,
-    role: 'HEAD_OF_IT',
-    role_code: 'HEAD_OF_IT',
-    role_label: 'Head of IT',
-    officer_position: null,
+    role: 'PRODUCT_REGISTRATION',
+    role_code: 'PRODUCT_REGISTRATION',
+    role_label: 'Senior Product Registration & Evaluation Officer',
     totp_secret_encrypted: null,
     totp_last_used_step: null,
     mfa_enabled: 0,
@@ -276,10 +259,7 @@ test('Head of IT password sign-in requires first-time authenticator enrollment',
       }
       if (sql.includes('FROM app_users u')) return [[user], []];
       if (sql.includes('permission_code FROM role_permissions')) {
-        return [[{ permission_code: 'start_replacement' }], []];
-      }
-      if (sql.includes('COALESCE(position_role.role_code')) {
-        return [[{ role_code: user.role_code, display_label: user.role_label }], []];
+        return [[{ permission_code: 'manage_registration' }], []];
       }
       return [{ affectedRows: 1 }, []];
     },
@@ -311,8 +291,8 @@ test('Head of IT password sign-in requires first-time authenticator enrollment',
 
     assert.equal(response.status, 200);
     assert.equal(body.data.mfaEnrollmentRequired, true);
-    assert.equal(body.data.user.role, 'HEAD_OF_IT');
-    assert.equal(body.data.user.officerPosition, null);
+    assert.equal(body.data.user.role, 'PRODUCT_REGISTRATION');
+    assert.equal(Object.hasOwn(body.data.user, 'officerPosition'), false);
     assert.equal(response.headers.get('set-cookie'), null);
   } finally {
     await new Promise((resolve, reject) => {
@@ -327,11 +307,11 @@ test('Head of IT password sign-in requires first-time authenticator enrollment',
   }
 });
 
-test('Board Officer MFA enrollment encrypts the secret and creates the first session', async () => {
+test('staff MFA enrollment encrypts the secret and creates the first session', async () => {
   const secret = new OTPAuth.Secret({ size: 20 });
   const totp = new OTPAuth.TOTP({
     issuer: 'eNMRIS',
-    label: 'chair@example.test',
+    label: 'registrar@example.test',
     algorithm: 'SHA1',
     digits: 6,
     period: 30,
@@ -340,13 +320,11 @@ test('Board Officer MFA enrollment encrypts the secret and creates the first ses
   const enrollmentToken = crypto.randomBytes(32).toString('base64url');
   const user = {
     id: '2c1f37f4-0933-4f4e-b3ba-b1eb187c54f6',
-    name: 'Board Chair',
-    email: 'chair@example.test',
-    role: 'OFFICER',
-    role_code: 'OFFICER',
-    role_label: 'Officer',
-    officer_position: 'BOARD_CHAIR',
-    officer_position_label: 'Board Chair',
+    name: 'Senior Registrar',
+    email: 'registrar@example.test',
+    role: 'SENIOR_REGISTRAR',
+    role_code: 'SENIOR_REGISTRAR',
+    role_label: 'Senior Registrar',
     mfa_enabled: 0,
     mfa_enrollment_secret_encrypted: encryptTotpSecret(secret.base32, encryptionKey),
   };
@@ -361,15 +339,15 @@ test('Board Officer MFA enrollment encrypts the secret and creates the first ses
     async execute(sql, values = []) {
       statements.push(sql);
       if (sql.includes('mfa_enrollment_token_hash = ?')) return [[user], []];
-      if (sql.includes('COALESCE(position_role.role_code')) {
-        return [[{ role_code: user.officer_position || user.role_code, display_label: user.officer_position_label || user.role_label }], []];
+      if (sql.includes('FROM app_users u')) {
+        return [[{ role_code: user.role_code, display_label: user.role_label }], []];
       }
       if (sql.includes('SELECT failure_count')) {
         return [[{ failure_count: 0, locked_until: null }], []];
       }
       if (sql.includes('SET totp_secret_encrypted')) encryptedSecret = values[0];
       if (sql.includes('permission_code FROM role_permissions')) {
-        return [[{ permission_code: 'approve_replacement' }], []];
+        return [[{ permission_code: 'manage_registration' }], []];
       }
       return [{ affectedRows: 1 }, []];
     },
@@ -407,7 +385,7 @@ test('Board Officer MFA enrollment encrypts the secret and creates the first ses
 
     assert.equal(response.status, 200);
     assert.equal(body.data.user.id, user.id);
-    assert.equal(body.data.user.role, 'OFFICER');
+    assert.equal(body.data.user.role, 'SENIOR_REGISTRAR');
     assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.equal(decryptTotpSecret(encryptedSecret, encryptionKey), secret.base32);
@@ -442,7 +420,10 @@ test('role guard rejects callers without the required role', () => {
     },
   };
 
-  requireRole('ADMIN')({ user: { role: 'OFFICER' }, requestId: 'request-id' }, response, () => {
+  requireRole('IT_ADMINISTRATOR')({
+    user: { role: 'SENIOR_REGISTRAR' },
+    requestId: 'request-id',
+  }, response, () => {
     assert.fail('Forbidden caller must not continue');
   });
 
@@ -450,60 +431,10 @@ test('role guard rejects callers without the required role', () => {
   assert.equal(responseBody.error.code, 'FORBIDDEN');
 });
 
-test('Board Officer guard accepts only the designated Chair positions', () => {
+test('IT Administrator role guard accepts the direct role code', () => {
   let continued = false;
-  requireBoardOfficer({
-    user: {
-      roleCode: 'OFFICER',
-      officerPosition: 'BOARD_CHAIR',
-      permissions: ['approve_admin_replacement'],
-    },
-  }, {}, () => {
-    continued = true;
-  });
-  assert.equal(continued, true);
-
-  let status;
-  const response = {
-    status(value) {
-      status = value;
-      return this;
-    },
-    json() {
-      return this;
-    },
-  };
-  requireBoardOfficer({
-    user: { roleCode: 'OFFICER', officerPosition: null, permissions: ['approve_admin_replacement'] },
-    requestId: 'request-id',
-  }, response, () => {
-    assert.fail('A generic Officer must not approve Admin invitations');
-  });
-  assert.equal(status, 403);
-
-  let testerStatus;
-  requireBoardOfficer({
-    user: { roleCode: 'ADMIN_TESTER', officerPosition: null, permissions: [] },
-    requestId: 'request-id',
-  }, {
-    status(value) {
-      testerStatus = value;
-      return this;
-    },
-    json() {
-      return this;
-    },
-  }, () => {
-    assert.fail('An Admin tester must not approve invitations');
-  });
-  assert.equal(testerStatus, 403);
-});
-
-test('ADMIN_TESTER may pass the Admin role guard but not the Board Officer guard', () => {
-  let continued = false;
-  requireRole('ADMIN')({
-    user: { role: 'ADMIN_TESTER' },
-    requestId: 'request-id',
+  requireRole('IT_ADMINISTRATOR')({
+    user: { role: 'IT_ADMINISTRATOR' },
   }, {}, () => {
     continued = true;
   });
@@ -590,7 +521,7 @@ test('permission guard requires an effective permission', () => {
   };
 
   requirePermission('PRODUCT_WRITE')({
-    user: { role: 'OFFICER', permissions: ['PRODUCT_READ'] },
+    user: { role: 'SENIOR_REGISTRAR', permissions: ['PRODUCT_READ'] },
     requestId: 'request-id',
   }, response, () => {
     assert.fail('Caller without the permission must not continue');

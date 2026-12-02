@@ -2,14 +2,10 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from './contexts/AuthContext.jsx';
 import DashboardPage from './pages/DashboardPage.jsx';
 import LoginPage from './pages/LoginPage.jsx';
-import AdminInvitationsPage from './pages/AdminInvitationsPage.jsx';
-import AdminSetupPage from './pages/AdminSetupPage.jsx';
 import AdminBootstrapPage from './pages/AdminBootstrapPage.jsx';
-import OfficerMfaEnrollmentPage from './pages/OfficerMfaEnrollmentPage.jsx';
-import OfficerReplacementsPage from './pages/OfficerReplacementsPage.jsx';
-import OfficerSetupPage from './pages/OfficerSetupPage.jsx';
-import AccountRecoveryPage from './pages/AccountRecoveryPage.jsx';
-import RecoverySetupPage from './pages/RecoverySetupPage.jsx';
+import StaffAccountsPage from './pages/StaffAccountsPage.jsx';
+import StaffSetupPage from './pages/StaffSetupPage.jsx';
+import MfaEnrollmentPage from './pages/MfaEnrollmentPage.jsx';
 import MedicineRegistrationsPage from './pages/MedicineRegistrationsPage.jsx';
 import EstablishmentLicensingPage from './pages/EstablishmentLicensingPage.jsx';
 import ImportExportControlledPage from './pages/ImportExportControlledPage.jsx';
@@ -67,33 +63,15 @@ export default function App() {
       <Route path="/" element={<RootRedirect />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/public-register" element={<PublicRegistryPage />} />
-      <Route path="/setup-admin" element={<AdminSetupPage />} />
       <Route path="/bootstrap-admin" element={<AdminBootstrapPage />} />
-      <Route path="/setup-officer" element={<OfficerSetupPage />} />
-      <Route path="/recovery-setup" element={<RecoverySetupPage />} />
-      <Route path="/enroll-officer-mfa" element={<OfficerMfaEnrollmentPage />} />
+      <Route path="/setup-staff" element={<StaffSetupPage />} />
+      <Route path="/enroll-mfa" element={<MfaEnrollmentPage />} />
       <Route path="/dashboard" element={<ProtectedDashboard />} />
       <Route
-        path="/admin-invitations"
+        path="/staff-accounts"
         element={(
           <ProtectedDashboard>
-            <AdminInvitationsPage />
-          </ProtectedDashboard>
-        )}
-      />
-      <Route
-        path="/officer-replacements"
-        element={(
-          <ProtectedDashboard>
-            <OfficerReplacementsPage />
-          </ProtectedDashboard>
-        )}
-      />
-      <Route
-        path="/account-recovery"
-        element={(
-          <ProtectedDashboard>
-            <AccountRecoveryPage />
+            <StaffAccountsPage />
           </ProtectedDashboard>
         )}
       />

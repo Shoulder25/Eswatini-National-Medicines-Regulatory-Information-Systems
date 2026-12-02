@@ -48,7 +48,7 @@ export default function LoginPage() {
             : { totpCode: totpCode.trim() })
           : {}),
       });
-      if (result?.mfaEnrollmentRequired) navigate('/enroll-officer-mfa', { replace: true });
+      if (result?.mfaEnrollmentRequired) navigate('/enroll-mfa', { replace: true });
       if (result?.mfaRequired) setStep(2);
     } catch (error) {
       setFormError(error);

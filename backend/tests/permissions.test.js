@@ -3,7 +3,7 @@ const test = require('node:test');
 const { getEffectivePermissions } = require('../src/services/permissions');
 const { PERMISSION_CODES } = require('../src/config/roles');
 
-test('effective permissions combine account-role and position-role grants', async () => {
+test('effective permissions are resolved from the direct account role', async () => {
   let parameters;
   const connection = {
     async execute(sql, values) {
@@ -13,23 +13,20 @@ test('effective permissions combine account-role and position-role grants', asyn
       assert.match(sql, /permission_code NOT IN/);
       parameters = values;
       return [[
-        { permission_code: 'invite_admin' },
-        { permission_code: 'start_replacement' },
+        { permission_code: 'manage_system' },
       ], []];
     },
   };
 
   const permissions = await getEffectivePermissions(connection, {
     userId: '36a5f4b4-034d-4c79-8cf4-8e196613eb3a',
-    roleCode: 'HEAD_OF_IT',
-    positionCode: 'BOARD_CHAIR',
+    roleCode: 'IT_ADMINISTRATOR',
   });
 
   assert.deepEqual(parameters, [
-    'HEAD_OF_IT',
-    'BOARD_CHAIR',
+    'IT_ADMINISTRATOR',
     '36a5f4b4-034d-4c79-8cf4-8e196613eb3a',
     ...Object.values(PERMISSION_CODES),
   ]);
-  assert.deepEqual(permissions, ['invite_admin', 'start_replacement']);
+  assert.deepEqual(permissions, ['manage_system']);
 });

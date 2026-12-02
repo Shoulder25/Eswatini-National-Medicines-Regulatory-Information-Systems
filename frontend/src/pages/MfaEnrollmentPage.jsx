@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import AuthenticatorEnrollment from '../components/AuthenticatorEnrollment.jsx';
+import RecoveryCodes from '../components/RecoveryCodes.jsx';
 
-export default function OfficerMfaEnrollmentPage() {
+export default function MfaEnrollmentPage() {
   const navigate = useNavigate();
   const { user, pendingMfaEnrollment, completeMfaEnrollment } = useAuth();
   const [totpCode, setTotpCode] = useState('');
@@ -49,9 +50,7 @@ export default function OfficerMfaEnrollmentPage() {
           <p className="mt-3 text-sm leading-6 text-slate-600">
             Store these codes somewhere secure. Each code works once if you lose access to your authenticator. They will not be shown again.
           </p>
-          <div className="mt-6 grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-5 font-mono text-sm font-semibold text-ink sm:grid-cols-3">
-            {recoveryCodes.map((code) => <code key={code}>{code}</code>)}
-          </div>
+          <RecoveryCodes codes={recoveryCodes} />
           <button className="button-primary mt-7" onClick={() => navigate('/dashboard', { replace: true })} type="button">
             I saved my recovery codes
           </button>

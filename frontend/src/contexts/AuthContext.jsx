@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  completeOfficerMfaEnrollment as completeOfficerEnrollment,
+  completeMfaEnrollment as completeMfaEnrollmentRequest,
   getCurrentUser,
   login,
   logout,
@@ -86,7 +86,7 @@ export function AuthProvider({ children }) {
     if (!pendingMfaEnrollment) {
       throw new Error('The authenticator enrollment has expired. Sign in again to restart.');
     }
-    const session = await completeOfficerEnrollment({
+    const session = await completeMfaEnrollmentRequest({
       enrollmentToken: pendingMfaEnrollment.token,
       totpCode,
     });

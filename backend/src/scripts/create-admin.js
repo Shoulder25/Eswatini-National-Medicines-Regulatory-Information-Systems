@@ -23,7 +23,7 @@ async function recordRejectedEmail(address, reason) {
     await writeAudit(connection, {
       action: 'EMAIL_ADDRESS_REJECTED',
       entityName: 'app_users',
-      afterValue: { address, roleCode: ROLE_CODES.ADMIN, reason },
+      afterValue: { address, roleCode: ROLE_CODES.IT_ADMINISTRATOR, reason },
       reason,
     });
   } finally {
@@ -92,7 +92,9 @@ async function main() {
     }
 
     await connection.beginTransaction();
-    const [users] = await connection.execute('SELECT COUNT(*) AS count FROM app_users');
+    const [users] = await connection.execute(
+      'SELECT COUNT(*) AS count FROM app_users',
+    );
     if (Number(users[0].count) !== 0) {
       throw new Error('Administrator bootstrap is allowed only when no users exist');
     }
@@ -101,28 +103,28 @@ async function main() {
     const passwordHash = await hashPassword(password);
     await connection.execute(
       `INSERT INTO app_users
-         (id, name, email, password_hash, role_code, officer_position,
+         (id, name, email, password_hash, role_code,
           totp_secret_encrypted, totp_last_used_step, mfa_enabled)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, TRUE)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)`,
       [
         userId,
         name,
         email,
         passwordHash,
-        ROLE_CODES.ADMIN,
+        ROLE_CODES.IT_ADMINISTRATOR,
         encryptTotpSecret(totpSecret.base32, process.env.AUTH_ENCRYPTION_KEY),
         totpStep,
       ],
     );
     await writeAudit(connection, {
-      action: 'ADMIN_BOOTSTRAPPED',
+      action: 'IT_ADMINISTRATOR_BOOTSTRAPPED',
       entityName: 'app_users',
       recordId: userId,
-      afterValue: { email, roleCode: ROLE_CODES.ADMIN, mfaEnabled: true },
+      afterValue: { email, roleCode: ROLE_CODES.IT_ADMINISTRATOR, mfaEnabled: true },
       reason: 'Trusted local bootstrap command',
     });
     await connection.commit();
-    stdout.write(`Administrator account created for ${email}.\n`);
+    stdout.write(`IT Administrator account created for ${email}.\n`);
   } catch (error) {
     await connection.rollback().catch(() => {});
     throw error;

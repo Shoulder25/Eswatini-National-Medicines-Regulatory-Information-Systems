@@ -26,7 +26,7 @@ function SideNavigation({ open, onToggle, permissions, onSignOut, signingOut }) 
         </div>
         <nav className="mt-auto space-y-2" aria-label="Main navigation">
           <Link className="side-nav-link" to="/dashboard">Dashboard</Link>
-          <a className="side-nav-link" href="#account" onClick={onToggle}>Account</a>
+          <Link className="side-nav-link" onClick={onToggle} to="/my-account">My account</Link>
           {mayManageSystem && (
             <Link className="side-nav-link" to="/staff-accounts">
               Staff accounts

@@ -388,7 +388,7 @@ export default function SeniorRegistrarDashboardPage() {
           </>
         )}
         <div className="mt-auto border-t border-slate-200 pt-4">
-          <a className="side-nav-link" href="#account" onClick={() => setMenuOpen(false)}>My account</a>
+          <Link className="side-nav-link" onClick={() => setMenuOpen(false)} to="/my-account">My account</Link>
           <button className="side-nav-link w-full text-left" disabled={signingOut} onClick={handleSignOut} type="button">
             {signingOut ? 'Signing out...' : 'Sign out'}
           </button>

@@ -51,7 +51,7 @@ Fresh mode only runs against an empty database. It creates the schema, loads the
 powershell -ExecutionPolicy Bypass -File .\setup-database.ps1 -Mode upgrade -From 18
 ```
 
-Set `-From` to the first migration not yet applied; `-To` defaults to the latest numbered migration. Upgrade mode creates a backup under `%USERPROFILE%\enmris-backups` before applying migrations. For a database already migrated through 17, use `-From 18`. Never rerun migrations that have already been applied, and never use fresh mode on an existing database.
+Set `-From` to the first migration not yet applied; `-To` defaults to the latest numbered migration. Upgrade mode creates a backup under `%USERPROFILE%\enmris-backups` before applying migrations. For a database already migrated through 17, use `-From 18`; for one already migrated through 18, use `-From 19`. Never rerun migrations that have already been applied, and never use fresh mode on an existing database.
 
 The connection defaults are host `127.0.0.1`, port `3306`, user `root`, and database `enmris`. Override them with `-DbHost`, `-Port`, `-User`, or `-Database` as needed.
 

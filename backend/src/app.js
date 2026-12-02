@@ -1,6 +1,7 @@
 const express = require('express');
 const { createHealthRouter } = require('./routes/health');
 const { createAuthRouter } = require('./routes/auth');
+const { createMyAccountRouter } = require('./routes/my-account');
 const { randomUUID } = require('node:crypto');
 const { createStaffAccountsRouter } = require('./routes/staff-accounts');
 const { createMedicineRegistrationRouter } = require('./routes/medicine-registrations');
@@ -46,6 +47,22 @@ function createApp({ database }) {
   app.use('/health', createHealthRouter(database));
   if (typeof database.getConnection === 'function') {
     app.use('/api/v1/auth', createAuthRouter({ database }));
+    app.use(
+      '/api/v1/account',
+      (req, res, next) => {
+        if (process.env.NODE_ENV === 'production' && !req.secure) {
+          return res.status(400).json({
+            error: { code: 'HTTPS_REQUIRED', message: 'HTTPS is required' },
+            requestId: req.requestId,
+          });
+        }
+        return next();
+      },
+      createMyAccountRouter({
+        database,
+        authenticate: createSessionMiddleware(database),
+      }),
+    );
     app.use(
       '/api/v1/dashboard',
       createDashboardRouter({
@@ -211,7 +228,7 @@ function createApp({ database }) {
       /admin_bootstrap_challenges|staff_account_setup_tokens|user_recovery_codes|registration_applications|registration_evaluations|establishment_applications|establishment_inspections|controlled_substance_permits|controlled_substance_quota_usage|pharmacovigilance_reports|batches|recalls|recall_batches|auth_login_attempts|role_permissions|\broles\b/i.test(schemaMessage)
     ) || (
       error.code === 'ER_BAD_FIELD_ERROR' &&
-      /role_code|actor_role_code|actor_role_label|totp_last_used_step|mfa_enrollment_token_hash|mfa_enrollment_expires_at|mfa_enrollment_secret_encrypted|registration_applications|registration_evaluations/i.test(schemaMessage)
+      /role_code|actor_role_code|actor_role_label|totp_last_used_step|mfa_enrollment_token_hash|mfa_enrollment_expires_at|mfa_enrollment_secret_encrypted|phone_number|job_title|department|registration_applications|registration_evaluations/i.test(schemaMessage)
     );
     if (migrationRequired) {
       return res.status(503).json({

@@ -105,6 +105,10 @@ export function AuthProvider({ children }) {
     setPhase('anonymous');
   }, []);
 
+  const updateUser = useCallback((updates) => {
+    setUser((current) => (current ? { ...current, ...updates } : current));
+  }, []);
+
   const value = useMemo(() => ({
     phase,
     user,
@@ -116,6 +120,7 @@ export function AuthProvider({ children }) {
     signIn,
     completeMfaEnrollment,
     signOut,
+    updateUser,
   }), [
     phase,
     user,
@@ -126,6 +131,7 @@ export function AuthProvider({ children }) {
     signIn,
     completeMfaEnrollment,
     signOut,
+    updateUser,
   ]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

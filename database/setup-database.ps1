@@ -9,7 +9,8 @@
   -Mode fresh    New, empty database. Runs 01_schema.sql, 02_seed.sql, then
                  migrations above -BaselineThrough (default 17), in order.
                  01_schema.sql already contains migrations 03 to
-                 -BaselineThrough, so those are not run again. The script
+                 -BaselineThrough, so those are not run again. Every migration
+                 after the baseline must be present in sequence. The script
                  refuses to run if the selected database already has tables.
 
   -Mode upgrade  Existing database. Runs migrations from -From to -To
@@ -31,6 +32,9 @@
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\database\setup-database.ps1 -Mode upgrade -From 18
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\database\setup-database.ps1 -Mode upgrade -From 19
 #>
 [CmdletBinding()]
 param(
@@ -178,9 +182,22 @@ try {
   if ($Mode -eq 'fresh') {
     $schema = Get-SqlFile 1
     $seed = Get-SqlFile 2
-    $later = @(Get-ChildItem $here -File |
-      Where-Object { $_.Name -match '^\d\d_.*\.sql$' -and [int]$_.Name.Substring(0, 2) -gt $BaselineThrough } |
-      Sort-Object Name)
+    $migrationNumbers = @(Get-ChildItem $here -File |
+      Where-Object { $_.Name -match '^\d\d_.*\.sql$' } |
+      ForEach-Object { [int]$_.Name.Substring(0, 2) } |
+      Sort-Object)
+    if ($migrationNumbers.Count -eq 0) {
+      throw "No numbered SQL migrations were found in $here."
+    }
+    $latestMigration = $migrationNumbers[-1]
+    if ($BaselineThrough -gt $latestMigration) {
+      throw "-BaselineThrough ($BaselineThrough) cannot be higher than the latest migration ($latestMigration)."
+    }
+    $later = @()
+    if ($BaselineThrough -lt $latestMigration) {
+      $firstMigration = $BaselineThrough + 1
+      $later = @(($firstMigration..$latestMigration) | ForEach-Object { Get-SqlFile $_ })
+    }
 
     $tableCount = [int](Invoke-Sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '$Database';" $null |
       Select-Object -First 1)

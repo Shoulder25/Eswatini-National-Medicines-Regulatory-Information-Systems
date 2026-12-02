@@ -14,6 +14,9 @@ import RegistrySearchPage from './pages/RegistrySearchPage.jsx';
 import PublicRegistryPage from './pages/PublicRegistryPage.jsx';
 import PharmacovigilancePage from './pages/PharmacovigilancePage.jsx';
 import ApiClientsPage from './pages/ApiClientsPage.jsx';
+import RolesPermissionsPage from './pages/RolesPermissionsPage.jsx';
+import SystemPage from './pages/SystemPage.jsx';
+import MyAccountPage from './pages/MyAccountPage.jsx';
 
 function LoadingScreen({ message = 'Checking your secure session…' }) {
   return (
@@ -68,10 +71,26 @@ export default function App() {
       <Route path="/enroll-mfa" element={<MfaEnrollmentPage />} />
       <Route path="/dashboard" element={<ProtectedDashboard />} />
       <Route
+        path="/my-account"
+        element={(
+          <ProtectedDashboard>
+            <MyAccountPage />
+          </ProtectedDashboard>
+        )}
+      />
+      <Route
         path="/staff-accounts"
         element={(
           <ProtectedDashboard>
             <StaffAccountsPage />
+          </ProtectedDashboard>
+        )}
+      />
+      <Route
+        path="/roles-permissions"
+        element={(
+          <ProtectedDashboard>
+            <RolesPermissionsPage />
           </ProtectedDashboard>
         )}
       />
@@ -128,6 +147,14 @@ export default function App() {
         element={(
           <ProtectedDashboard>
             <ApiClientsPage />
+          </ProtectedDashboard>
+        )}
+      />
+      <Route
+        path="/system"
+        element={(
+          <ProtectedDashboard>
+            <SystemPage />
           </ProtectedDashboard>
         )}
       />

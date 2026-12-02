@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { PERMISSION_CODES } from '../config/roles.js';
 import { getDashboardSummary } from '../services/dashboard.js';
+import ITAdminDashboardPage from './ITAdminDashboardPage.jsx';
 
 function SideNavigation({ open, onToggle, permissions, onSignOut, signingOut }) {
   const mayManageRegistration = permissions.includes(PERMISSION_CODES.MANAGE_REGISTRATION);
@@ -96,6 +97,10 @@ export default function DashboardPage() {
   const firstName = user.name.trim().split(/\s+/)[0];
   const permissions = user.permissions || [];
   const displayRole = user.roleLabel || user.roleCode || user.role;
+
+  if (permissions.includes(PERMISSION_CODES.MANAGE_SYSTEM)) {
+    return <ITAdminDashboardPage />;
+  }
 
   return (
     <div className="min-h-screen bg-mist">
